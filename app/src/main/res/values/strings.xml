@@ -2,5 +2,50 @@
 <resources>
     <string name="app_name">Ogion</string>
     <string name="tagline">The ear of my agents</string>
-    <string name="status_not_listening">Version %1$s. Not listening yet: for now it only proves that the installation works.</string>
+    <string name="version">Version %1$s</string>
+
+    <!-- Screen -->
+    <string name="status_stopped">Not listening</string>
+    <string name="status_preparing">Preparing the model…</string>
+    <string name="status_listening">Listening for «Sazed» and «Bartimeus»</string>
+    <string name="heard">Heard: %1$s</string>
+    <string name="error_text">Stopped: %1$s</string>
+    <string name="action_start">Listen</string>
+    <string name="action_stop_listening">Stop listening</string>
+    <string name="mic_denied">Without the microphone permission Ogion cannot listen.</string>
+    <string name="open_settings">Open settings</string>
+    <string name="battery_title">Battery</string>
+    <string name="battery_text">Samsung closes background apps to save battery. To listen all the time, Ogion must stay unrestricted.</string>
+    <string name="battery_action">Remove restrictions</string>
+    <string name="calls_title">Recent calls</string>
+    <string name="calls_empty">None yet.</string>
+
+    <!-- Notifications -->
+    <string name="channel_listening">Listening</string>
+    <string name="channel_alerts">Alerts</string>
+    <string name="listening_title">Ogion is listening</string>
+    <string name="listening_text">Waiting for «Sazed» or «Bartimeus»</string>
+    <string name="action_stop">Stop</string>
+    <string name="alert_sazed_heard">I heard Sazed</string>
+    <string name="alert_sazed_heard_text">Voice note recording comes with the next stage.</string>
+    <string name="alert_bartimaeus_not_connected">Bartimaeus is not connected yet</string>
+
+    <!-- The spoken replies when an agent is called: a random one each time.
+         Sazed is the Terris Keeper from the Mistborn novels: courteous, calm, he addresses
+         you formally and keeps memories in his copperminds. Bartimaeus is the djinni of
+         Uruk from Stroud's trilogy: five thousand years old, vain and sarcastic, he
+         addresses you informally. Until he is connected, he says so in his own way. -->
+    <string-array name="reply_sazed">
+        <item>I am here. My copperminds are ready.</item>
+        <item>Please, go on. What deserves to be remembered, I shall keep.</item>
+        <item>I am listening. Perhaps you have something worth keeping?</item>
+    </string-array>
+    <string-array name="reply_bartimaeus">
+        <item>Bartimaeus of Uruk, Serpent of Silver Plumes. Sadly, not connected yet.</item>
+        <item>Five thousand years of history, and you call me from a phone that doesn\'t know where to find me yet.</item>
+        <item>You summoned me, but the circle isn\'t drawn yet. Try again later.</item>
+    </string-array>
+    <string name="resume_title">Ogion is not listening</string>
+    <string name="resume_text">Tap to resume listening.</string>
+    <string name="error_title">Ogion stopped listening</string>
 </resources>

@@ -2,5 +2,50 @@
 <resources>
     <string name="app_name">Ogion</string>
     <string name="tagline">L\'orecchio dei miei agenti</string>
-    <string name="status_not_listening">Versione %1$s. Non ascolta ancora: per ora è solo la prova che l\'installazione funziona.</string>
+    <string name="version">Versione %1$s</string>
+
+    <!-- Screen -->
+    <string name="status_stopped">Non sta ascoltando</string>
+    <string name="status_preparing">Preparo il modello…</string>
+    <string name="status_listening">In ascolto di «Sazed» e «Bartimeus»</string>
+    <string name="heard">Sente: %1$s</string>
+    <string name="error_text">Si è fermato: %1$s</string>
+    <string name="action_start">Ascolta</string>
+    <string name="action_stop_listening">Smetti di ascoltare</string>
+    <string name="mic_denied">Senza il permesso del microfono Ogion non può ascoltare.</string>
+    <string name="open_settings">Apri le impostazioni</string>
+    <string name="battery_title">Batteria</string>
+    <string name="battery_text">Samsung chiude le app in background per risparmiare batteria. Per ascoltare sempre, Ogion deve restare senza restrizioni.</string>
+    <string name="battery_action">Togli le restrizioni</string>
+    <string name="calls_title">Ultime chiamate</string>
+    <string name="calls_empty">Ancora nessuna.</string>
+
+    <!-- Notifications -->
+    <string name="channel_listening">Ascolto</string>
+    <string name="channel_alerts">Avvisi</string>
+    <string name="listening_title">Ogion ascolta</string>
+    <string name="listening_text">In attesa di «Sazed» o «Bartimeus»</string>
+    <string name="action_stop">Ferma</string>
+    <string name="alert_sazed_heard">Ho sentito Sazed</string>
+    <string name="alert_sazed_heard_text">La registrazione del vocale arriva con la prossima tappa.</string>
+    <string name="alert_bartimaeus_not_connected">Bartimaeus non è ancora collegato</string>
+
+    <!-- The spoken replies when an agent is called: a random one each time.
+         Sazed is the Terris Keeper from the Mistborn novels: courteous, calm, he addresses
+         you formally and keeps memories in his copperminds. Bartimaeus is the djinni of
+         Uruk from Stroud's trilogy: five thousand years old, vain and sarcastic, he
+         addresses you informally. Until he is connected, he says so in his own way. -->
+    <string-array name="reply_sazed">
+        <item>Sono qui. Le mie menti di rame sono pronte.</item>
+        <item>Mi dica pure. Ciò che merita di essere ricordato, lo custodirò.</item>
+        <item>La ascolto. Forse ha qualcosa che vale la pena conservare?</item>
+    </string-array>
+    <string-array name="reply_bartimaeus">
+        <item>Bartimaeus di Uruk, Serpente dalle Piume d\'Argento. Purtroppo, non ancora collegato.</item>
+        <item>Cinquemila anni di storia, e mi chiami da un telefono che non sa ancora dove trovarmi.</item>
+        <item>Mi hai evocato, ma il cerchio non è ancora tracciato. Riprova più avanti.</item>
+    </string-array>
+    <string name="resume_title">Ogion non sta ascoltando</string>
+    <string name="resume_text">Tocca per riprendere ad ascoltare.</string>
+    <string name="error_title">Ogion ha smesso di ascoltare</string>
 </resources>

@@ -14,13 +14,15 @@ In Ursula K. Le Guin's *Earthsea* cycle, Ogion the Silent is the wizard who list
 ## Decisions
 
 - **Native Android app in Kotlin.** It listens with a foreground service: Android shows a persistent notification while the microphone is open.
-- **Wake words recognized on the phone.** No audio leaves the phone until it hears one of the two words. It starts from a ready-made open source keyword recognizer (Vosk, with a small Italian model, limited to the two words); then dedicated models (microWakeWord), trained with synthetic voices, more accurate and lighter on the battery.
-- **After the word** it records until you stop talking.
+- **Wake words recognized on the phone.** No audio leaves the phone until it hears one of the two words. It starts from a ready-made open source keyword recognizer (Vosk, with a small Italian model and a restricted grammar: see [The wake words](#the-wake-words)); then dedicated models (microWakeWord), trained with synthetic voices, more accurate and lighter on the battery.
+- **Called by name alone, like a person:** I say "Sazed", Ogion answers, and only then do I speak; it records until I stop talking. The name said in one breath in the middle of a sentence does not trigger it.
+- **The agents reply aloud, each in their own way.** Sazed, the Terris Keeper from *Mistborn*, is courteous and calm, uses the formal "lei" and talks about his copperminds. Bartimaeus, the djinni of Uruk from Stroud's trilogy, is cheeky and vain and uses the informal "tu"; until he is connected he says so with a quip. Each time a random phrase out of three, in [strings.xml](app/src/main/res/values/strings.xml), with the phone's text-to-speech (Google's, preinstalled, not open source): the same voice for both (it-it-x-itd), Sazed lower and slower, Bartimaeus higher and quicker. While the agent speaks, listening ignores the microphone, and music is turned down.
+- **After a reboot** Android does not let a background app open the microphone: if listening was on, Ogion shows a notification to tap to resume it.
 - **Sazed:** the voice note (OGG/Opus, the format of Telegram voice notes) is sent from your Telegram account through TDLib, the official library for third-party clients, with your own `api_id` and `api_hash`. You log in yourself in the app; the app can write only to the sazed bot's chat, by a constraint fixed in the code. Sazed does not change: to him it is a voice note like any other. Transcription on the phone is postponed.
 - **Bartimaeus:** goes through Home Assistant's Assist pipeline (audio → Whisper → Bartimaeus → Piper), with confirmations that do not require repeating the name. It comes after Bartimaeus's Home Assistant phase.
 - **Order:** first the app with sazed, then Bartimaeus.
 - **Phone:** Samsung Galaxy S22 Ultra, One UI 8.0, Android 16. The app targets Android 16 (`targetSdk` 36) and installs on Android 10 and later (`minSdk` 29, the first with built-in Opus encoding and OGG files).
-- **The words as I say them:** "Bartimeus" is *bar-ti-MÈ-us*; "Sazed" is *sèi-zed*, with a distinct z (as in English, /ˈseɪzɛd/). Vosk's Italian model does not know them: they have to be rebuilt from words it knows, chosen by trying them on my recordings.
+- **The words as I say them:** "Bartimeus" is *bar-ti-MÈ-us*; "Sazed" is *sèi-zed*, with a distinct z (as in English, /ˈseɪzɛd/). Vosk's Italian model does not know them: it rebuilds them from words it knows ("sei zed", "said", "bartimeo"...), chosen by trying them on my recordings.
 - **The sazed bot**: its name and numeric ID, which the app shows at the first login, are fixed in the code.
 - **`api_id` and `api_hash` are entered in the app** together with number, code and password: they are neither in the repository nor in the APK.
 - **Fixed signing key** in `secrets/`: with the same key, updates keep the app's data, Telegram login included. Android backups of the app's data are disabled.
@@ -30,10 +32,30 @@ In Ursula K. Le Guin's *Earthsea* cycle, Ogion the Silent is the wizard who list
 First milestone: an APK that listens, recognizes the two words, sends the voice note to sazed and for Bartimaeus shows "Bartimaeus is not connected yet". Stages:
 
 1. Tools and an empty app installed on the phone. *Done on 2026-12-07.*
-2. Continuous listening with Vosk and the word lab; alert for Bartimaeus.
+2. Continuous listening with Vosk and the word lab; alert for Bartimaeus. *Done on 2026-12-07.*
 3. Recording until the end of speech, and an OGG/Opus voice note.
 4. TDLib (built in Podman), Telegram login and sending to the sazed bot.
 5. Tests on the phone: battery, reboot, phone calls, no network.
+
+## The wake words
+
+Vosk listens with a restricted grammar: the key phrases, 369 decoy words ([decoys.txt](app/src/main/assets/wakeword/decoys.txt)) and `[unk]` for everything else. With the key phrases alone, Vosk squeezes the names into any talk; the decoys give it an alternative, and ordinary speech ends up there.
+
+| I say | Vosk hears | Agent |
+|---|---|---|
+| Sazed | "sei zed" or "said" | Sazed |
+| Bartimeus | "bartimeo s" or "bartimeo" | Bartimaeus |
+
+The name counts only if it ends the phrase. Vosk gives a final result when it hears 0.5-1 seconds of silence: if that result ends with one of the names, the agent is called. So Ogion answers when I stop after the name, about 0.8 seconds later, and ignores names (or words that sound like them) said in the middle of a sentence.
+
+The phrases, the decoys and the rule were chosen by the word lab: it records my voice, tries the alternatives on the recordings and compares them. On the recordings of 2026-12-07:
+
+- "Bartimeus" alone: 15 calls recognized out of 15;
+- "Sazed" alone: 11 out of 15 (two of the missed clips are almost empty);
+- two minutes of reading aloud and 12 trap phrases: no false alarms;
+- said in one breath ("Sazed, ricordami di..."), the phrases trigger nothing, as intended.
+
+Other things tried and rejected: watching the partial results answers sooner and also understands phrases said in one breath, but it fires on "sei zero" as "sei zed"; the full model without a grammar is never wrong but loses a third of the calls; Vosk's confidence does not help tell them apart. These are only a few minutes of testing: the real false alarms are measured by leaving the phone listening. Stage 3 will also bring the check that I actually speak after the reply, and a few seconds to cancel the voice note before it goes out.
 
 ## Development
 
@@ -45,6 +67,17 @@ dev/sign.sh      # creates the signing key in secrets/, if missing
 dev/connect.sh   # connects adb to the phone over Wi-Fi, finding the port by itself
 dev/install.sh   # builds, installs on the phone connected with adb and opens the app
 ```
+
+Vosk's Italian model (vosk-model-small-it-0.22, open source) is not in git: `dev/vosk-model.sh` downloads it into `tools/vosk`, checks its MD5 and copies the part that is needed into the app's assets. It weighs 88 MB on its own, and the APK comes to about 95 MB.
+
+The word lab is in `dev/word-lab`:
+
+```bash
+dev/word-lab/record.sh     # records my voice with the laptop microphone
+dev/word-lab/evaluate.sh   # tries the grammars on the recordings
+```
+
+The recordings stay in `recordings/`, outside git. The tests run in a rootless Podman container with no network, with Vosk for Python; the image builds itself the first time. `evaluate.sh --transcribe` instead shows how the full model, without a grammar, transcribes the words on their own: for Bartimeus it hears "bartimeo" and "bartimeo s", for Sazed "said", "size" or "sede".
 
 The phone is paired only once: Developer options → Wireless debugging → "Pair device with pairing code", then `adb pair IP:PORT CODE` with the values from that window. After that, `dev/connect.sh IP` is enough; it remembers the IP for the next times.
 

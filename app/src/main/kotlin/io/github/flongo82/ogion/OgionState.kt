@@ -1,0 +1,48 @@
+package io.github.flongo82.ogion
+
+import io.github.flongo82.ogion.agents.Agent
+import io.github.flongo82.ogion.wakeword.Detection
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/** The listening state, shared between the service and the screen (same process). */
+object OgionState {
+    enum class Status { STOPPED, PREPARING, LISTENING }
+
+    data class Call(val timeMillis: Long, val agent: Agent, val heard: String)
+
+    private const val MAX_CALLS = 20
+
+    private val _status = MutableStateFlow(Status.STOPPED)
+    val status: StateFlow<Status> = _status.asStateFlow()
+
+    private val _heard = MutableStateFlow("")
+    val heard: StateFlow<String> = _heard.asStateFlow()
+
+    private val _calls = MutableStateFlow<List<Call>>(emptyList())
+    val calls: StateFlow<List<Call>> = _calls.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error: StateFlow<String?> = _error.asStateFlow()
+
+    fun setStatus(status: Status) {
+        _status.value = status
+        if (status != Status.STOPPED) _error.value = null
+        if (status == Status.STOPPED) _heard.value = ""
+    }
+
+    fun setHeard(text: String) {
+        _heard.value = text
+    }
+
+    fun setError(message: String) {
+        _error.value = message
+    }
+
+    fun addCall(detection: Detection) {
+        val call = Call(System.currentTimeMillis(), detection.agent, detection.heard)
+        _calls.update { (listOf(call) + it).take(MAX_CALLS) }
+    }
+}

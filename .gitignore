@@ -4,6 +4,12 @@ docs/
 # Installed tools (Android SDK, Gradle, caches): deleting the folder is enough to remove them
 tools/
 
+# Vosk model in the app's assets: downloaded by dev/vosk-model.sh
+app/src/main/assets/vosk-model-it/
+
+# Word lab recordings: they are my voice
+dev/word-lab/recordings/
+
 # Gradle e Android
 .gradle/
 .kotlin/

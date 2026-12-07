@@ -4,8 +4,12 @@ kotlin = "2.5.0"
 coreKtx = "1.19.1"
 activityCompose = "1.13.0"
 composeBom = "2026.12.00"
+vosk = "0.3.75"
+junit = "4.13.2"
 
 [libraries]
+vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref = "vosk" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
