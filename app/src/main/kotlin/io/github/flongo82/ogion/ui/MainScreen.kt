@@ -14,6 +14,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -21,6 +22,9 @@ import androidx.compose.ui.unit.dp
 import io.github.flongo82.ogion.OgionState
 import io.github.flongo82.ogion.OgionState.Status
 import io.github.flongo82.ogion.R
+import io.github.flongo82.ogion.agents.Agent
+import io.github.flongo82.ogion.recording.VoiceNotes
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -32,6 +36,10 @@ fun MainScreen(
     status: Status,
     heard: String,
     calls: List<OgionState.Call>,
+    recordingFor: Agent?,
+    silenced: Boolean,
+    notes: List<VoiceNotes.Note>,
+    playing: File?,
     error: String?,
     micDenied: Boolean,
     batteryUnrestricted: Boolean,
@@ -40,6 +48,8 @@ fun MainScreen(
     onStop: () -> Unit,
     onBattery: () -> Unit,
     onOpenSettings: () -> Unit,
+    onPlay: (File) -> Unit,
+    onDelete: (File) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -57,8 +67,9 @@ fun MainScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        ListeningCard(status, heard, error, micDenied, onStart, onStop, onOpenSettings)
+        ListeningCard(status, heard, recordingFor, silenced, error, micDenied, onStart, onStop, onOpenSettings)
         if (!batteryUnrestricted) BatteryCard(onBattery)
+        NotesCard(notes, playing, onPlay, onDelete)
         CallsCard(calls)
         Text(
             stringResource(R.string.version, version),
@@ -72,6 +83,8 @@ fun MainScreen(
 private fun ListeningCard(
     status: Status,
     heard: String,
+    recordingFor: Agent?,
+    silenced: Boolean,
     error: String?,
     micDenied: Boolean,
     onStart: () -> Unit,
@@ -86,7 +99,19 @@ private fun ListeningCard(
                 Status.LISTENING -> R.string.status_listening
             }
             Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
-            if (status == Status.LISTENING) {
+            if (status == Status.LISTENING && silenced) {
+                Text(
+                    stringResource(R.string.silenced),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (status == Status.LISTENING && recordingFor != null) {
+                Text(
+                    stringResource(R.string.recording_for, recordingFor.displayName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (status == Status.LISTENING) {
                 Text(
                     stringResource(R.string.heard, heard.ifEmpty { "…" }),
                     style = MaterialTheme.typography.bodyMedium,
@@ -119,6 +144,45 @@ private fun BatteryCard(onBattery: () -> Unit) {
             Text(stringResource(R.string.battery_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.battery_text), style = MaterialTheme.typography.bodyMedium)
             Button(onClick = onBattery) { Text(stringResource(R.string.battery_action)) }
+        }
+    }
+}
+
+@Composable
+private fun NotesCard(notes: List<VoiceNotes.Note>, playing: File?, onPlay: (File) -> Unit, onDelete: (File) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.notes_title), style = MaterialTheme.typography.titleMedium)
+            if (notes.isEmpty()) {
+                Text(
+                    stringResource(R.string.notes_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            notes.forEach { note ->
+                val time = timeFormat.format(Instant.ofEpochMilli(note.timeMillis).atZone(ZoneId.systemDefault()))
+                val seconds = (note.durationMs + 500) / 1000
+                Column {
+                    Text(
+                        "$time  ${note.agent.displayName}  ${seconds / 60}:${"%02d".format(seconds % 60)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        stringResource(
+                            if (note.status == VoiceNotes.Status.WAITING) R.string.notes_waiting else R.string.notes_ready,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row {
+                        TextButton(onClick = { onPlay(note.file) }) {
+                            Text(stringResource(if (playing == note.file) R.string.notes_stop else R.string.notes_play))
+                        }
+                        TextButton(onClick = { onDelete(note.file) }) { Text(stringResource(R.string.notes_delete)) }
+                    }
+                }
+            }
         }
     }
 }

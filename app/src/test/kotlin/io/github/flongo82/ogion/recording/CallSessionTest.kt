@@ -1,0 +1,88 @@
+package io.github.flongo82.ogion.recording
+
+import io.github.flongo82.ogion.agents.Agent
+import io.github.flongo82.ogion.listening.SAMPLE_RATE
+import io.github.flongo82.ogion.listening.SpeechGate
+import io.github.flongo82.ogion.listening.TestAudio
+import io.github.flongo82.ogion.listening.TestAudio.plus
+import io.github.flongo82.ogion.wakeword.CallPath
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CallSessionTest {
+    /** A detector that already knows the room noise, as after a few seconds of listening. */
+    private fun gate() = SpeechGate().apply {
+        TestAudio.chunks(TestAudio.noise(3000)).forEach { accept(it, it.size) }
+    }
+
+    /** Feeds the session the audio in chunks; returns the outcome and after how many ms it came. */
+    private fun run(session: CallSession, audio: ShortArray, busyMs: Int = 0): Pair<CallSession.Outcome, Int> {
+        TestAudio.chunks(audio).forEachIndexed { i, chunk ->
+            val outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < busyMs)
+            if (outcome != CallSession.Outcome.Going) return outcome to (i + 1) * 100
+        }
+        return CallSession.Outcome.Going to audio.size * 1000 / SAMPLE_RATE
+    }
+
+    private fun ms(samples: Int) = samples * 1000 / SAMPLE_RATE
+
+    @Test
+    fun `with a pause it ignores the reply, then records from the first to the last word`() {
+        val session = CallSession(Agent.SAZED, CallPath.PAUSE, gate())
+        // 2 s of reply (loud, but to be ignored), 1 s of waiting, 3 s of message, then silence.
+        val audio = TestAudio.voice(2000) + TestAudio.noise(1000) + TestAudio.voice(3000) + TestAudio.noise(4000)
+        val (outcome, at) = run(session, audio, busyMs = 2000)
+        assertTrue(outcome is CallSession.Outcome.Recorded)
+        val length = ms((outcome as CallSession.Outcome.Recorded).pcm.size)
+        // The message plus a little margin before and after.
+        assertTrue("length $length ms", length in 3200..3800)
+        assertEquals(6000 + CallSession.END_SILENCE_MS, at, 100.0)
+    }
+
+    @Test
+    fun `with a pause, if nobody speaks after the reply, it gives up`() {
+        val session = CallSession(Agent.SAZED, CallPath.PAUSE, gate())
+        val (outcome, at) = run(session, TestAudio.voice(2000) + TestAudio.noise(8000), busyMs = 2000)
+        assertSame(CallSession.Outcome.Empty, outcome)
+        assertEquals(2000 + CallSession.WAIT_SPEECH_MS.toInt(), at, 100.0)
+    }
+
+    @Test
+    fun `continuous, it records from right after the name`() {
+        // Ogion realizes it was called 1.5 s after the name: that audio arrives all at once.
+        val initial = TestAudio.voice(1500)
+        val session = CallSession(Agent.SAZED, CallPath.CONTINUOUS, gate(), initial)
+        val (outcome, _) = run(session, TestAudio.voice(1000) + TestAudio.noise(500) + TestAudio.voice(1000) + TestAudio.noise(3000))
+        val length = ms((outcome as CallSession.Outcome.Recorded).pcm.size)
+        assertTrue("length $length ms", length in 4000..4400)
+    }
+
+    @Test
+    fun `continuous, if the message was already over, it closes early`() {
+        val initial = TestAudio.voice(800) + TestAudio.noise(1200)
+        val session = CallSession(Agent.SAZED, CallPath.CONTINUOUS, gate(), initial)
+        val (outcome, at) = run(session, TestAudio.noise(3000))
+        assertTrue(outcome is CallSession.Outcome.Recorded)
+        assertEquals(CallSession.END_SILENCE_MS - 1200, at, 100.0)
+    }
+
+    @Test
+    fun `a short burst is not a message`() {
+        val session = CallSession(Agent.SAZED, CallPath.CONTINUOUS, gate(), TestAudio.voice(100))
+        val (outcome, _) = run(session, TestAudio.noise(3000))
+        assertSame(CallSession.Outcome.Empty, outcome)
+    }
+
+    @Test
+    fun `a very long message stops at the maximum`() {
+        val session = CallSession(Agent.SAZED, CallPath.CONTINUOUS, gate())
+        val (outcome, at) = run(session, TestAudio.speechLike(CallSession.MAX_MS + 1000))
+        assertTrue(outcome is CallSession.Outcome.Recorded)
+        assertEquals(CallSession.MAX_MS, at)
+    }
+
+    private fun assertEquals(expected: Int, actual: Int, tolerance: Double) =
+        assertTrue("expected $expected ms, got $actual ms", kotlin.math.abs(expected - actual) <= tolerance)
+}

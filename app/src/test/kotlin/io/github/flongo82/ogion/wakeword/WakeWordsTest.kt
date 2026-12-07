@@ -8,53 +8,72 @@ import org.junit.Test
 
 class WakeWordsTest {
 
+    /** Words one after another, 0.3 s each, starting from second 1. */
+    private fun words(text: String): List<HeardWord> =
+        text.split(" ").filter { it.isNotEmpty() }.mapIndexed { i, w -> HeardWord(w, 1.0 + 0.3 * (i + 1)) }
+
+    private fun call(text: String, final: Boolean, now: Double = 10.0) = WakeWords.interpret(words(text), final, now)
+
     @Test
-    fun `each phrase calls its agent if it ends the phrase`() {
-        for ((phrase, agent) in WakeWords.phrases) {
-            assertEquals(phrase, agent, WakeWords.match(phrase))
-            assertEquals(phrase, agent, WakeWords.match("[unk] $phrase"))
-            assertEquals(phrase, agent, WakeWords.match("  $phrase  "))
+    fun `name and then silence is a call with a pause`() {
+        for (phrase in WakeWords.phrases) {
+            assertEquals(phrase.text, WakeCall(phrase.agent, CallPath.PAUSE, 1.0 + 0.3 * phrase.words.size), call(phrase.text, final = true))
+            assertEquals(phrase.text, phrase.agent, call("ehi ${phrase.text}", final = true)?.agent)
         }
     }
 
     @Test
-    fun `the name followed by other speech calls no one`() {
-        for ((phrase, _) in WakeWords.phrases) {
-            assertNull(phrase, WakeWords.match("$phrase [unk]"))
-            assertNull(phrase, WakeWords.match("[unk] $phrase sette quattro"))
-        }
+    fun `name followed by other words is a continuous call`() {
+        val sazed = call("sei zed ricordami il pane", final = false)
+        assertEquals(WakeCall(Agent.SAZED, CallPath.CONTINUOUS, 1.6), sazed)
+        assertEquals(CallPath.CONTINUOUS, call("bartimeo s accendi la luce", final = true)?.path)
+        assertEquals(Agent.BARTIMAEUS, call("bartimeo accendi", final = false)?.agent)
     }
 
     @Test
-    fun `both agents have at least one phrase`() {
-        assertEquals(Agent.entries.toSet(), WakeWords.phrases.map { it.second }.toSet())
+    fun `with the name last and no final result it waits, then it is continuous`() {
+        // The name ends at second 1.6: for a while the final result could still arrive.
+        assertNull(call("sei zed", final = false, now = 1.6 + WakeWords.CONTINUOUS_AFTER_S - 0.1))
+        assertEquals(CallPath.CONTINUOUS, call("sei zed", final = false, now = 1.6 + WakeWords.CONTINUOUS_AFTER_S + 0.1)?.path)
+    }
+
+    @Test
+    fun `said counts only with a pause`() {
+        assertEquals(Agent.SAZED, call("said", final = true)?.agent)
+        assertNull(call("said tre la mese", final = false))
+        assertNull(call("said tre la mese", final = true))
+        assertNull(call("said", final = false, now = 100.0))
+    }
+
+    @Test
+    fun `both agents have a phrase that also counts in a continuous call`() {
+        assertEquals(Agent.entries.toSet(), WakeWords.phrases.filterNot { it.pauseOnly }.map { it.agent }.toSet())
     }
 
     @Test
     fun `silence and any speech call no one`() {
-        assertNull(WakeWords.match(""))
-        assertNull(WakeWords.match("[unk]"))
-        assertNull(WakeWords.match("[unk] [unk] [unk]"))
+        assertNull(call("", final = true))
+        assertNull(call("[unk]", final = true))
+        assertNull(call("casa sede bar timeo", final = true))
+        assertNull(call("casa sede bar timeo", final = false))
     }
 
     @Test
     fun `only whole words count, in the right order`() {
-        assertNull(WakeWords.match("bartimeox"))
-        assertNull(WakeWords.match("seized"))
-        assertNull(WakeWords.match("sei zedd"))
-        assertNull(WakeWords.match("zed sei"))
-        assertNull(WakeWords.match("sei [unk] zed"))
-        assertNull(WakeWords.match("bartimeo sx"))
-        assertEquals(Agent.SAZED, WakeWords.match("ehi sei zed"))
-        assertEquals(Agent.BARTIMAEUS, WakeWords.match("bartimeo s"))
+        for (final in listOf(true, false)) {
+            assertNull(call("bartimeox", final))
+            assertNull(call("seized", final))
+            assertNull(call("sei zedd", final))
+            assertNull(call("zed sei", final))
+            assertNull(call("sei [unk] zed", final))
+        }
     }
 
     @Test
     fun `the grammar contains phrases, decoys and the wildcard for the rest`() {
         val grammar = WakeWords.grammarJson(listOf("casa", "più", "casa"))
-        assertTrue(grammar, grammar.startsWith("[") && grammar.endsWith("]"))
-        assertTrue(grammar, grammar.endsWith(",\"[unk]\"]"))
-        WakeWords.phrases.forEach { (phrase, _) -> assertTrue(grammar, grammar.contains("\"$phrase\"")) }
+        assertTrue(grammar, grammar.startsWith("[") && grammar.endsWith(",\"[unk]\"]"))
+        WakeWords.phrases.forEach { assertTrue(grammar, grammar.contains("\"${it.text}\"")) }
         assertEquals(grammar, 1, Regex("\"casa\"").findAll(grammar).count())
         // Accented letters stay as they are: Vosk does not decode Unicode escape sequences.
         assertTrue(grammar, grammar.contains("\"più\""))
@@ -62,7 +81,7 @@ class WakeWordsTest {
 
     @Test
     fun `a decoy equal to a key phrase is not repeated`() {
-        val phrase = WakeWords.phrases.first().first
+        val phrase = WakeWords.phrases.first().text
         val grammar = WakeWords.grammarJson(listOf(phrase))
         assertEquals(grammar, 1, Regex("\"$phrase\"").findAll(grammar).count())
     }
@@ -72,7 +91,7 @@ class WakeWordsTest {
         val file = java.io.File("src/main/assets/wakeword/decoys.txt")
         val decoys = file.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
         assertTrue("too few decoys: ${decoys.size}", decoys.size > 100)
-        val keys = WakeWords.phrases.map { it.first }.toSet()
+        val keys = WakeWords.phrases.map { it.text }.toSet()
         decoys.forEach { word ->
             assertTrue(word, word !in keys && word.none { it == '"' || it == '\\' || it.isWhitespace() })
         }

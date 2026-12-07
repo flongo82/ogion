@@ -2,8 +2,11 @@ package io.github.flongo82.ogion.listening
 
 import android.annotation.SuppressLint
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import java.util.concurrent.Executors
 
 /** Sampling rate: that of Vosk's models (and, later on, of microWakeWord). */
 const val SAMPLE_RATE = 16_000
@@ -16,10 +19,19 @@ const val CHUNK_SAMPLES = SAMPLE_RATE / 10
  * recognition: no automatic gain control nor other effects.
  * It must be created only with the microphone permission already granted (whoever starts the
  * service checks it).
+ *
+ * During phone calls Android mutes the microphone of other apps: only silence arrives.
+ * [onSilenced] says so, when it starts and when it ends.
  */
 @SuppressLint("MissingPermission")
-class Microphone : AutoCloseable {
+class Microphone(private val onSilenced: (Boolean) -> Unit = {}) : AudioSource {
     private val record: AudioRecord
+    private val callbacks = Executors.newSingleThreadExecutor()
+    private val silencing = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+            configs.firstOrNull()?.let { onSilenced(it.isClientSilenced) }
+        }
+    }
 
     init {
         val minBytes = AudioRecord.getMinBufferSize(
@@ -33,14 +45,16 @@ class Microphone : AutoCloseable {
             maxOf(minBytes, SAMPLE_RATE * 2), // at least half a second of margin
         )
         check(record.state == AudioRecord.STATE_INITIALIZED) { "The microphone does not open" }
+        record.registerAudioRecordingCallback(callbacks, silencing)
     }
 
-    fun start() = record.startRecording()
+    override fun start() = record.startRecording()
 
-    /** Reads an audio chunk (blocking). Returns the samples read, or a negative error code. */
-    fun read(buffer: ShortArray): Int = record.read(buffer, 0, buffer.size)
+    override fun read(buffer: ShortArray): Int = record.read(buffer, 0, buffer.size)
 
     override fun close() {
+        record.unregisterAudioRecordingCallback(silencing)
+        callbacks.shutdown()
         if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
         record.release()
     }

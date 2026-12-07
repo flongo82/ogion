@@ -3,11 +3,14 @@ package io.github.flongo82.ogion
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,12 +24,16 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import io.github.flongo82.ogion.listening.ListeningService
+import io.github.flongo82.ogion.recording.VoiceNotes
+import java.io.File
 import io.github.flongo82.ogion.ui.MainScreen
 import io.github.flongo82.ogion.ui.theme.OgionTheme
 
 class MainActivity : ComponentActivity() {
     private val batteryUnrestricted = mutableStateOf(true)
     private val micDenied = mutableStateOf(false)
+    private val playing = mutableStateOf<File?>(null)
+    private var player: MediaPlayer? = null
 
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -38,6 +45,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        VoiceNotes.load(this)
         setContent {
             OgionTheme {
                 Scaffold { padding ->
@@ -45,10 +53,17 @@ class MainActivity : ComponentActivity() {
                     val heard by OgionState.heard.collectAsState()
                     val calls by OgionState.calls.collectAsState()
                     val error by OgionState.error.collectAsState()
+                    val recordingFor by OgionState.recordingFor.collectAsState()
+                    val silenced by OgionState.silenced.collectAsState()
+                    val notes by VoiceNotes.notes.collectAsState()
                     MainScreen(
                         status = status,
                         heard = heard,
                         calls = calls,
+                        recordingFor = recordingFor,
+                        silenced = silenced,
+                        notes = notes,
+                        playing = playing.value,
                         error = error,
                         micDenied = micDenied.value,
                         batteryUnrestricted = batteryUnrestricted.value,
@@ -57,17 +72,68 @@ class MainActivity : ComponentActivity() {
                         onStop = ::stopListening,
                         onBattery = ::askBatteryExemption,
                         onOpenSettings = ::openAppSettings,
+                        onPlay = ::togglePlay,
+                        onDelete = { file -> stopPlaying(); VoiceNotes.delete(this, file) },
                         modifier = Modifier.padding(padding),
                     )
                 }
             }
         }
+        if (startTest(intent)) return
         // If listening was on (before a reboot or an update), opening the app resumes it.
         if (Prefs.listeningWanted(this) && hasPermission(Manifest.permission.RECORD_AUDIO) &&
             OgionState.status.value == OgionState.Status.STOPPED
         ) {
             startListening()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        startTest(intent)
+    }
+
+    /**
+     * Only in the development build: listens to a test file instead of the microphone, to
+     * test the whole path on the phone without speaking (see dev/test-audio.sh).
+     */
+    private fun startTest(intent: Intent?): Boolean {
+        val name = intent?.getStringExtra(ListeningService.EXTRA_TEST_AUDIO) ?: return false
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
+        ContextCompat.startForegroundService(
+            this, Intent(this, ListeningService::class.java).putExtra(ListeningService.EXTRA_TEST_AUDIO, name),
+        )
+        return true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopPlaying()
+    }
+
+    private fun togglePlay(file: File) {
+        val wasPlaying = playing.value == file
+        stopPlaying()
+        if (wasPlaying) return
+        val newPlayer = MediaPlayer()
+        try {
+            newPlayer.setDataSource(file.path)
+            newPlayer.setOnCompletionListener { stopPlaying() }
+            newPlayer.prepare()
+            newPlayer.start()
+        } catch (e: Exception) {
+            Log.w("Ogion", "Cannot play ${file.name}", e)
+            newPlayer.release()
+            return
+        }
+        player = newPlayer
+        playing.value = file
+    }
+
+    private fun stopPlaying() {
+        player?.release()
+        player = null
+        playing.value = null
     }
 
     override fun onResume() {

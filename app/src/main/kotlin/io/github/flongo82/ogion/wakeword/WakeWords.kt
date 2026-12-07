@@ -3,28 +3,52 @@ package io.github.flongo82.ogion.wakeword
 import android.content.res.AssetManager
 import io.github.flongo82.ogion.agents.Agent
 
+/** How the agent was called. */
+enum class CallPath {
+    /** Name and then silence: the agent answers aloud, then you speak. */
+    PAUSE,
+
+    /** Name and the message right away: Ogion only makes a sound and records from after the name. */
+    CONTINUOUS,
+}
+
+/** A word recognized by Vosk, with its end in seconds from the start of its audio stream. */
+data class HeardWord(val text: String, val end: Double)
+
+/** A call: the agent, the path and where the name ends (seconds, as in [HeardWord]). */
+data class WakeCall(val agent: Agent, val path: CallPath, val nameEnd: Double)
+
 /**
  * The wake words, as the Italian Vosk model understands them.
  *
  * "Sazed" (sèi-zed) and "Bartimeus" (bar-ti-mè-us) are not in its vocabulary: we rebuild them
  * from words it knows that, read the Italian way, sound like the names. Next to the key
  * phrases the grammar has hundreds of decoy words: without them, Vosk slips the names into the
- * middle of any conversation. The phrases and decoys were chosen by the word lab
+ * middle of any conversation. The phrases, decoys and rules were chosen by the word lab
  * (dev/word-lab), testing them on the recordings.
- *
- * You call with the name alone and wait for the reply: the name counts only if it ends the
- * phrase, that is, if a pause follows. Said without a pause in the middle of a conversation it
- * triggers nothing.
  */
 object WakeWords {
 
-    /** Recognized phrase -> called agent. Longer phrases are checked first. */
-    val phrases: List<Pair<String, Agent>> = listOf(
-        "sei zed" to Agent.SAZED,
-        "said" to Agent.SAZED,
-        "bartimeo s" to Agent.BARTIMAEUS,
-        "bartimeo" to Agent.BARTIMAEUS,
-    ).sortedByDescending { it.first.length }
+    /** A key phrase. If [pauseOnly], it counts only before a pause, never when said without one. */
+    data class Phrase(val text: String, val agent: Agent, val pauseOnly: Boolean = false) {
+        val words: List<String> = text.split(" ")
+    }
+
+    /** The key phrases, longest first. */
+    val phrases: List<Phrase> = listOf(
+        Phrase("sei zed", Agent.SAZED),
+        // "said" catches a few more "Sazed", but without a pause it also fires while reading a text aloud.
+        Phrase("said", Agent.SAZED, pauseOnly = true),
+        Phrase("bartimeo s", Agent.BARTIMAEUS),
+        Phrase("bartimeo", Agent.BARTIMAEUS),
+    ).sortedByDescending { it.text.length }
+
+    /**
+     * If the name is the last word heard but the final result does not arrive for this many
+     * seconds after its end, the speaker is still talking: Vosk closes a final result after
+     * 0.5-1 s of silence, and in calls with a pause it arrives within 0.9 s of the name.
+     */
+    const val CONTINUOUS_AFTER_S = 1.3
 
     /** The decoy word file in the assets: one per line, "#" for comments. */
     private const val DECOYS_ASSET = "wakeword/decoys.txt"
@@ -40,20 +64,43 @@ object WakeWords {
      * the accented words.
      */
     fun grammarJson(decoys: List<String>): String {
-        val keys = phrases.map { it.first }.distinct()
+        val keys = phrases.map { it.text }.distinct()
         val words = keys + decoys.filter { it !in keys }.distinct() + "[unk]"
         return words.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
     }
 
     /**
-     * The agent called in a finished Vosk phrase: one of the key phrases, as whole words,
-     * must be its end. Something else may come before it ("ehi Sazed").
+     * Interprets a Vosk result ([final] or partial) that arrived at second [now] of the stream:
+     * - a final result that ends with a name is a call with a pause;
+     * - a name followed by other words, or left as the last word for more than
+     *   [CONTINUOUS_AFTER_S] seconds without a final result, is a call without a pause;
+     * - otherwise no call (or not yet).
      */
-    fun match(text: String): Agent? {
-        val tokens = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        return phrases.firstOrNull { (phrase, _) ->
-            val words = phrase.split(" ")
-            tokens.size >= words.size && tokens.takeLast(words.size) == words
-        }?.second
+    fun interpret(words: List<HeardWord>, final: Boolean, now: Double): WakeCall? {
+        val tokens = words.map { it.text }
+        if (final) {
+            phrases.firstOrNull { tokens.endsWith(it.words) }?.let {
+                return WakeCall(it.agent, CallPath.PAUSE, words.last().end)
+            }
+        }
+        for (phrase in phrases) {
+            if (phrase.pauseOnly) continue
+            val start = tokens.indexOfSequence(phrase.words)
+            if (start < 0) continue
+            val last = start + phrase.words.size - 1
+            val end = words[last].end
+            if (last == tokens.lastIndex && !final && now - end < CONTINUOUS_AFTER_S) return null
+            return WakeCall(phrase.agent, CallPath.CONTINUOUS, end)
+        }
+        return null
     }
+
+    /** The text to show: the recognized words, separated by spaces. */
+    fun text(words: List<HeardWord>): String = words.joinToString(" ") { it.text }
+
+    private fun List<String>.endsWith(suffix: List<String>): Boolean =
+        size >= suffix.size && takeLast(suffix.size) == suffix
+
+    private fun List<String>.indexOfSequence(sequence: List<String>): Int =
+        (0..size - sequence.size).firstOrNull { start -> subList(start, start + sequence.size) == sequence } ?: -1
 }

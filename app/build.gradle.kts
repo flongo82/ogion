@@ -23,8 +23,8 @@ android {
         applicationId = "io.github.flongo82.ogion"
         minSdk = 29 // Android 10: first with Opus encoding and OGG built in
         targetSdk = 36 // Android 16, the phone's version
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         // Only the phone's architecture: Vosk and JNA native libraries are heavy.
         ndk {

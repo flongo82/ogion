@@ -15,6 +15,9 @@ import androidx.core.content.ContextCompat
 import io.github.flongo82.ogion.MainActivity
 import io.github.flongo82.ogion.R
 import io.github.flongo82.ogion.listening.ListeningService
+import io.github.flongo82.ogion.recording.NoteActionReceiver
+import io.github.flongo82.ogion.recording.VoiceNotes
+import java.io.File
 
 /** Ogion's notifications: the ongoing listening one and the alerts. */
 object Notifications {
@@ -91,6 +94,37 @@ object Notifications {
         context, ERROR_ID,
         builder(context, context.getString(R.string.error_title), message),
     )
+
+    /** A freshly recorded voice note, with a few seconds to cancel it. */
+    fun showNote(context: Context, note: VoiceNotes.Note) {
+        val id = noteId(note.file)
+        val cancel = PendingIntent.getBroadcast(
+            context, id,
+            Intent(context, NoteActionReceiver::class.java)
+                .setAction(NoteActionReceiver.ACTION_CANCEL)
+                .putExtra(NoteActionReceiver.EXTRA_NAME, note.file.name),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val seconds = (note.durationMs + 500) / 1000
+        notify(
+            context, id,
+            builder(
+                context,
+                context.getString(R.string.note_title, note.agent.displayName, seconds / 60, seconds % 60),
+                context.getString(R.string.note_text),
+            )
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .addAction(0, context.getString(R.string.note_cancel), cancel)
+                .setTimeoutAfter(VoiceNotes.GRACE_MS),
+        )
+    }
+
+    fun cancelNote(context: Context, file: File) {
+        NotificationManagerCompat.from(context).cancel(noteId(file))
+    }
+
+    /** Each voice note gets its own notification, with a number far from the fixed ones above. */
+    private fun noteId(file: File) = 1000 + (file.name.hashCode() and 0xFFFFF)
 
     private fun builder(context: Context, title: String, text: String?): NotificationCompat.Builder {
         ensureChannels(context)

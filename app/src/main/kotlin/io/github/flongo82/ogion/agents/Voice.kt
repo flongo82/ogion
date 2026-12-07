@@ -67,16 +67,23 @@ class Voice(context: Context) : AutoCloseable {
     val isBusy: Boolean
         get() = speaking || SystemClock.elapsedRealtime() - quietSince < ECHO_MS
 
-    /** Makes the agent say [text], interrupting a reply in progress. Without a voice, silent. */
-    fun say(agent: Agent, text: String) {
-        if (!ready) return
+    /**
+     * Makes the agent say [text], interrupting a reply in progress. True if it started
+     * speaking; false if text-to-speech is missing or rejects the phrase.
+     */
+    fun say(agent: Agent, text: String): Boolean {
+        if (!ready) return false
         speaking = true
         audio.requestAudioFocus(focus)
         val (pitch, rate) = tone(agent)
         voices[agent]?.let { tts.voice = it }
         tts.setPitch(pitch)
         tts.setSpeechRate(rate)
-        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID) != TextToSpeech.SUCCESS) finished()
+        if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID) != TextToSpeech.SUCCESS) {
+            finished()
+            return false
+        }
+        return true
     }
 
     /** Google's voice for the agent, if the phone has it; otherwise the default one. */

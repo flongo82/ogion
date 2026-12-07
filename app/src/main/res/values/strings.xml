@@ -19,6 +19,15 @@
     <string name="battery_action">Remove restrictions</string>
     <string name="calls_title">Recent calls</string>
     <string name="calls_empty">None yet.</string>
+    <string name="silenced">Android silenced the microphone: it happens during phone calls. I will resume on my own as soon as it ends.</string>
+    <string name="recording_for">Recording the message for %1$s…</string>
+    <string name="notes_title">Recent voice notes</string>
+    <string name="notes_empty">None yet. Say «Sazed», then the message.</string>
+    <string name="notes_waiting">can be canceled</string>
+    <string name="notes_ready">ready (sending comes with stage 4)</string>
+    <string name="notes_play">Listen</string>
+    <string name="notes_stop">Stop</string>
+    <string name="notes_delete">Delete</string>
 
     <!-- Notifications -->
     <string name="channel_listening">Listening</string>
@@ -26,8 +35,6 @@
     <string name="listening_title">Ogion is listening</string>
     <string name="listening_text">Waiting for «Sazed» or «Bartimeus»</string>
     <string name="action_stop">Stop</string>
-    <string name="alert_sazed_heard">I heard Sazed</string>
-    <string name="alert_sazed_heard_text">Voice note recording comes with the next stage.</string>
     <string name="alert_bartimaeus_not_connected">Bartimaeus is not connected yet</string>
 
     <!-- The spoken replies when an agent is called: a random one each time.
@@ -40,11 +47,28 @@
         <item>Please, go on. What deserves to be remembered, I shall keep.</item>
         <item>I am listening. Perhaps you have something worth keeping?</item>
     </string-array>
+    <!-- Sazed, when the message is recorded: short sentences, in the future tense, because
+         the voice note goes out only after the seconds to cancel. -->
+    <string-array name="recorded_sazed">
+        <item>I shall keep it.</item>
+        <item>It will be remembered.</item>
+        <item>I entrust it to my copperminds.</item>
+        <item>It will not be lost.</item>
+    </string-array>
+    <!-- Sazed, when he heard no message after the call. -->
+    <string-array name="nothing_sazed">
+        <item>I heard nothing to keep.</item>
+        <item>No words to remember, this time.</item>
+        <item>I caught nothing. Call me again, if you wish.</item>
+    </string-array>
     <string-array name="reply_bartimaeus">
         <item>Bartimaeus of Uruk, Serpent of Silver Plumes. Sadly, not connected yet.</item>
         <item>Five thousand years of history, and you call me from a phone that doesn\'t know where to find me yet.</item>
         <item>You summoned me, but the circle isn\'t drawn yet. Try again later.</item>
     </string-array>
+    <string name="note_title">Voice note for %1$s · %2$d:%3$02d</string>
+    <string name="note_text">It will be ready to send shortly. If it\'s not right, cancel it.</string>
+    <string name="note_cancel">Cancel</string>
     <string name="resume_title">Ogion is not listening</string>
     <string name="resume_text">Tap to resume listening.</string>
     <string name="error_title">Ogion stopped listening</string>

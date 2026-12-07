@@ -8,28 +8,60 @@ import android.os.VibratorManager
 import io.github.flongo82.ogion.OgionState
 import io.github.flongo82.ogion.R
 import io.github.flongo82.ogion.notifications.Notifications
+import io.github.flongo82.ogion.wakeword.CallPath
 import io.github.flongo82.ogion.wakeword.Detection
 
-/** What Ogion does when it hears an agent's name. */
+/** What Ogion does when it hears an agent's name and when the message ends. */
 object Reactions {
 
-    fun onCalled(context: Context, detection: Detection, voice: Voice?) {
+    /**
+     * Vibrates and answers: with a pause the agent speaks; without a pause a sound is enough, so
+     * as not to cover whoever is speaking. Bartimaeus, until it is connected, always says aloud
+     * that it is not.
+     */
+    fun onCalled(context: Context, detection: Detection, voice: Voice?, chime: Chime) {
+        val agent = detection.agent
         OgionState.addCall(detection)
-        vibrate(context, detection.agent)
-        voice?.say(detection.agent, context.resources.getStringArray(replies(detection.agent)).random())
-        when (detection.agent) {
-            // Stage 2: only an alert for now; recording the voice note comes with stage 3.
-            Agent.SAZED -> Notifications.showAlert(
-                context,
-                context.getString(R.string.alert_sazed_heard),
-                context.getString(R.string.alert_sazed_heard_text),
-            )
-            Agent.BARTIMAEUS -> Notifications.showAlert(
-                context,
-                context.getString(R.string.alert_bartimaeus_not_connected),
-                null,
-            )
+        vibrate(context, agent)
+        if (agent.connected && detection.path == CallPath.CONTINUOUS) {
+            chime.listening(agent)
+        } else {
+            voice?.say(agent, pick(context, replies(agent)))
         }
+        if (!agent.connected) {
+            Notifications.showAlert(context, context.getString(R.string.alert_bartimaeus_not_connected), null)
+        }
+    }
+
+    /** The message is recorded: the agent confirms aloud; without a voice, two falling notes. */
+    fun onRecorded(context: Context, agent: Agent, voice: Voice?, chime: Chime) {
+        val phrases = recorded(agent)
+        if (phrases == null || voice?.say(agent, pick(context, phrases)) != true) chime.recorded()
+    }
+
+    /** No message arrived after the call: the agent says so; without a voice, one low note. */
+    fun onNothing(context: Context, agent: Agent, voice: Voice?, chime: Chime) {
+        val phrases = nothing(agent)
+        if (phrases == null || voice?.say(agent, pick(context, phrases)) != true) chime.nothing()
+    }
+
+    /** The last phrase said for each list, so as not to repeat the same one twice in a row. */
+    private val lastPicked = mutableMapOf<Int, Int>()
+
+    private fun pick(context: Context, array: Int): String {
+        val phrases = context.resources.getStringArray(array)
+        val choices = phrases.indices.filter { it != lastPicked[array] }.ifEmpty { phrases.indices.toList() }
+        return phrases[choices.random().also { lastPicked[array] = it }]
+    }
+
+    private fun recorded(agent: Agent): Int? = when (agent) {
+        Agent.SAZED -> R.array.recorded_sazed
+        Agent.BARTIMAEUS -> null
+    }
+
+    private fun nothing(agent: Agent): Int? = when (agent) {
+        Agent.SAZED -> R.array.nothing_sazed
+        Agent.BARTIMAEUS -> null
     }
 
     private fun replies(agent: Agent): Int = when (agent) {

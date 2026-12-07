@@ -24,17 +24,37 @@ object OgionState {
     private val _calls = MutableStateFlow<List<Call>>(emptyList())
     val calls: StateFlow<List<Call>> = _calls.asStateFlow()
 
+    private val _recordingFor = MutableStateFlow<Agent?>(null)
+    /** The agent a message is being recorded for, if any. */
+    val recordingFor: StateFlow<Agent?> = _recordingFor.asStateFlow()
+
+    private val _silenced = MutableStateFlow(false)
+    /** True if Android has silenced the microphone (it happens during phone calls). */
+    val silenced: StateFlow<Boolean> = _silenced.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
     fun setStatus(status: Status) {
         _status.value = status
         if (status != Status.STOPPED) _error.value = null
-        if (status == Status.STOPPED) _heard.value = ""
+        if (status == Status.STOPPED) {
+            _heard.value = ""
+            _recordingFor.value = null
+            _silenced.value = false
+        }
     }
 
     fun setHeard(text: String) {
         _heard.value = text
+    }
+
+    fun setSilenced(silenced: Boolean) {
+        _silenced.value = silenced
+    }
+
+    fun setRecordingFor(agent: Agent?) {
+        _recordingFor.value = agent
     }
 
     fun setError(message: String) {
