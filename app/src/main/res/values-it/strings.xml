@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ogion</string>
+    <string name="tagline">L\'orecchio dei miei agenti</string>
+    <string name="status_not_listening">Versione %1$s. Non ascolta ancora: per ora è solo la prova che l\'installazione funziona.</string>
+</resources>
