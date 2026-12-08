@@ -31,9 +31,9 @@ import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 /**
- * The foreground service that listens: it keeps the microphone open, passes the audio to Vosk and,
- * when it hears a name, calls the agent and records the message. Android shows its notification
- * while it is active.
+ * The foreground service that listens: it keeps the microphone open, passes the audio to Vosk
+ * when someone is speaking (see [Doze]) and, when it hears a name, calls the agent and records the
+ * message. Android shows its notification while it is active.
  */
 class ListeningService : Service() {
     @Volatile private var running = false
@@ -132,6 +132,7 @@ class ListeningService : Service() {
         val buffer = ShortArray(CHUNK_SAMPLES)
         val ring = AudioRing(RING_SECONDS * SAMPLE_RATE)
         val gate = SpeechGate()
+        val doze = Doze()
         var session: CallSession? = null
         var lastCall = 0L
         val probe = if (debuggable) Probe(::note, getSystemService(PowerManager::class.java)) else null
@@ -143,9 +144,9 @@ class ListeningService : Service() {
             readEnd = System.nanoTime()
             if (count < 0) error("Microphone read failed ($count)")
             ring.write(buffer, count)
-            probe?.accept(buffer, count, detector, gate, session != null)
             // While an agent replies, or Ogion plays a sound, the microphone hears them too.
             val busy = voice?.isBusy == true || chime.isBusy
+            probe?.accept(buffer, count, detector, gate, session != null, session == null && !busy && doze.awake)
 
             val current = session
             if (current != null) {
@@ -170,8 +171,21 @@ class ListeningService : Service() {
                 continue
             }
 
-            gate.accept(buffer, count)
-            val detection = detector.accept(buffer, count)
+            val voiced = gate.accept(buffer, count).any { it }
+            val detection = when (val step = doze.next(voiced, count)) {
+                Doze.Step.Listen -> detector.accept(buffer, count)
+                is Doze.Step.Wake -> {
+                    // The last chunk is already in the audio buffer: Vosk receives the replay plus the chunk.
+                    val back = detector.rewind(step.preRoll)
+                    val audio = ring.since(ring.position - count - back)
+                    detector.accept(audio, audio.size)
+                }
+                Doze.Step.Sleep -> detector.flush().also { detector.skip(count) }
+                Doze.Step.Skip -> {
+                    detector.skip(count)
+                    null
+                }
+            }
             OgionState.setHeard(detector.lastHeard)
             val now = SystemClock.elapsedRealtime()
             if (detection == null || now - lastCall <= COOLDOWN_MS) continue
@@ -221,6 +235,7 @@ class ListeningService : Service() {
      * "work" is the time spent analyzing the audio, as a percentage; if the window lasts more
      * than 5 seconds the analysis is slower than the audio, and Android throws away some chunks.
      * The words are only those of the grammar (names and decoys): no transcription.
+     * "Vosk awake" is the part of the window in which Vosk was listening (see [Doze]).
      */
     private class Probe(private val note: (String, Boolean) -> Unit, private val power: PowerManager) {
         private var chunks = 0
@@ -228,6 +243,7 @@ class ListeningService : Service() {
         private var sumSquares = 0.0
         private var samples = 0L
         private var finals = 0
+        private var listened = 0
         private var workNanos = 0L
         private var windowStart = System.nanoTime()
 
@@ -235,13 +251,14 @@ class ListeningService : Service() {
             workNanos += nanos
         }
 
-        fun accept(buffer: ShortArray, count: Int, detector: VoskDetector, gate: SpeechGate, inSession: Boolean) {
+        fun accept(buffer: ShortArray, count: Int, detector: VoskDetector, gate: SpeechGate, inSession: Boolean, awake: Boolean) {
             for (i in 0 until count) {
                 val v = buffer[i].toInt()
                 peak = maxOf(peak, kotlin.math.abs(v))
                 sumSquares += v.toDouble() * v
             }
             samples += count
+            if (awake) listened++
             if (++chunks < PROBE_CHUNKS) return
             val rms = kotlin.math.sqrt(sumSquares / samples).toInt()
             val now = System.nanoTime()
@@ -250,12 +267,13 @@ class ListeningService : Service() {
                 "Probe: screen ${if (power.isInteractive) "on" else "off"}, mean level $rms, peak $peak, " +
                     "floor ${gate.floor.toInt()}, work ${workNanos * 100 / (now - windowStart)}%, " +
                     "window ${"%.1f".format(window)} s, phrases closed ${detector.finals - finals}, " +
-                    "last «${detector.lastFinal}», session $inSession",
+                    "last «${detector.lastFinal}», session $inSession, Vosk awake ${listened * 100 / chunks}%",
                 true,
             )
             windowStart = now
             workNanos = 0
             finals = detector.finals
+            listened = 0
             chunks = 0
             peak = 0
             sumSquares = 0.0
@@ -319,6 +337,7 @@ class ListeningService : Service() {
     }
 
     private fun stopListening() {
+        diary?.write("Listening stopped")
         stopWorker()
         closeVoice()
         releaseWakeLock()

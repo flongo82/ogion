@@ -27,9 +27,11 @@ data class Detection(
  * [WakeWords.interpret]).
  *
  * All the listening audio passes through here: with [accept] it goes to Vosk, with [skip]
- * (while an agent replies or a recording is under way) it does not. So the detector knows which
- * point of listening each word corresponds to: Vosk's times count only the audio it has
- * received.
+ * (while an agent replies, a recording is under way or nobody is speaking) it does not. So the
+ * detector knows which point of listening each word corresponds to: Vosk's times count only the
+ * audio it has received. When Vosk goes back to sleep [flush] closes the phrase in progress;
+ * when it wakes up, [rewind] makes it listen again to some of the skipped audio (see
+ * [io.github.flongo82.ogion.listening.Doze]).
  *
  * With [transcribe] it also does the second check: it transcribes a piece of audio with the
  * full model, without grammar (see [WakeWords.confirmed]).
@@ -43,6 +45,8 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
     /** Samples passed to Vosk, and listening samples not passed to Vosk. */
     private var fed = 0L
     private var skipped = 0L
+    /** Samples skipped in a row since the last chunk given to Vosk: the ones [rewind] can take back. */
+    private var skippedRun = 0L
     private var paused = false
 
     /** The last text Vosk heard, for the test screen. */
@@ -87,7 +91,36 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
         }
         val final = recognizer.acceptWaveForm(samples, count)
         fed += count
-        val json = JSONObject(if (final) recognizer.result else recognizer.partialResult)
+        skippedRun = 0
+        return heard(if (final) recognizer.result else recognizer.partialResult, final)
+    }
+
+    /**
+     * Closes the phrase Vosk was listening to, as if silence followed, and tells whether it ended
+     * with a call. To be used when Vosk stops receiving audio because nobody is speaking.
+     * Afterwards Vosk starts over on its own (since version 0.3.45 it recreates everything at the
+     * next chunk).
+     */
+    fun flush(): Detection? {
+        if (paused) return null
+        paused = true
+        return heard(recognizer.finalResult, final = true)
+    }
+
+    /**
+     * Takes back the last [count] skipped samples, to give them to Vosk again together with the
+     * next chunk; at most those skipped since the last chunk it received. Returns how many.
+     */
+    fun rewind(count: Int): Int {
+        val back = minOf(count.toLong(), skippedRun).toInt()
+        skipped -= back
+        skippedRun -= back
+        return back
+    }
+
+    /** Reads a Vosk result: if there is a call it returns it and starts over. */
+    private fun heard(result: String, final: Boolean): Detection? {
+        val json = JSONObject(result)
         val list = json.optJSONArray(if (final) "result" else "partial_result")
         val words = (0 until (list?.length() ?: 0)).map { i ->
             val word = list!!.getJSONObject(i)
@@ -116,6 +149,7 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
     /** Lets a chunk of audio go by without giving it to Vosk. */
     fun skip(count: Int) {
         skipped += count
+        skippedRun += count
         paused = true
     }
 

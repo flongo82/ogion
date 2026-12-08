@@ -49,6 +49,11 @@ Then, from the phone (2026-12-07, evening):
   or "size" and the false alarms as they were ("lo stesso", "sei", "sei zero sette"). As a second
   check it rejects all the known false alarms and loses one real call out of 17, with any
   window between 0.3/0.2 and 1.2/0.5 seconds; the app uses the shortest, the fastest.
+
+And for the battery (2026-12-08): Vosk can sleep when nobody speaks. Waking up at the first
+voice frame with 1 second of replay, and falling asleep again after 2 seconds without voice,
+it recognizes the same calls as an always-awake Vosk, with no extra false alarms; with 1.5 seconds
+of replay it loses a phrase in one go, with 1 second of waiting it loses calls and makes mistakes.
 """
 
 import array
@@ -88,6 +93,11 @@ ATTACHED_MAX_S = 0.5
 NAME_MAX_S = 1.5
 # Key phrases that count only before a pause: "said" spoken in one go fires even while reading.
 # In paths-all mode they count in one go too.
+# Intermittent Vosk: it sleeps when nobody speaks (SpeechGate hears no voice) and wakes up at the
+# first voice frame, replaying from the audio memory PRE_ROLL seconds back. It falls asleep again
+# after HANGOVER seconds without voice, closing the phrase in progress. (pre-roll, hangover) in seconds.
+DOZES = [(1.0, 2.0), (0.5, 2.0), (1.5, 2.0), (1.0, 1.0), (1.0, 3.0)]
+
 PAUSE_ONLY = {"said"}
 CONTINUOUS_S = 1.3  # with no final result this long after the name, the speaker is still talking
 
@@ -183,6 +193,26 @@ def frame_levels(audio):
     return [math.sqrt(sum(x * x for x in samples[i:i + 320]) / 320) for i in range(0, len(samples) - 319, 320)]
 
 
+class Gate:
+    """SpeechGate.kt: a 20 ms frame is voice above 2.5 times the background noise (at least 150).
+
+    The background noise is the minimum of the average volume in 60 ms blocks over the last 3 seconds.
+    """
+
+    def __init__(self):
+        self.blocks, self.total, self.frames, self.floor = [], 0.0, 0, 150 / 2.5
+
+    def accept(self, levels):
+        speech = []
+        for level in levels:
+            self.total, self.frames = self.total + level, self.frames + 1
+            if self.frames == 3:
+                self.blocks = (self.blocks + [self.total / 3])[-50:]
+                self.total, self.frames, self.floor = 0.0, 0, min(self.blocks)
+            speech.append(level > max(self.floor * 2.5, 150))
+        return speech
+
+
 def voice_frames(levels, at):
     """Which frames are voice, with the background noise of the 3 seconds before frame [at]."""
     blocks = [sum(levels[i:i + 3]) / 3 for i in range(max(0, at - 150), at - 2, 3)]
@@ -222,11 +252,16 @@ def confirmed(audio, agent, start, end, now, window):
     return any(w in CONFIRM[agent] for w in json.loads(rec.FinalResult())["text"].split())
 
 
-def triggers(audio, mapping, results, with_decoys, min_conf=0.0, window=None):
+def triggers(audio, mapping, results, with_decoys, min_conf=0.0, window=None, doze=None, stats=None):
     """Triggers (second, agent, text, delay) on an audio, as the app would count them.
 
     The delay is the time between the end of the name and the trigger; None if the audio ends first.
+    With [doze] (pre-roll, hangover) Vosk works intermittently, as in the app (Doze.kt): before
+    the clip the room was silent, so Vosk starts asleep. In [stats] it adds up the
+    samples given to Vosk and those in all.
     """
+    if doze:
+        return dozing_triggers(audio, mapping, with_decoys, window, doze, stats)
     levels = frame_levels(audio) if window else None
     phrases = sorted({phrase for phrase, _ in mapping})
     decoys = [w for w in _decoys if w not in phrases] if with_decoys else []
@@ -271,15 +306,81 @@ def triggers(audio, mapping, results, with_decoys, min_conf=0.0, window=None):
     return found
 
 
+def dozing_triggers(audio, mapping, with_decoys, window, doze, stats):
+    """Like triggers in paths mode, but with Vosk sleeping when nobody speaks."""
+    pre_roll, hangover = int(doze[0] * RATE), int(doze[1] * RATE)
+    levels = frame_levels(audio)
+    gate = Gate()
+    phrases = sorted({phrase for phrase, _ in mapping})
+    decoys = [w for w in _decoys if w not in phrases] if with_decoys else []
+    rec = KaldiRecognizer(_model, RATE, json.dumps(phrases + decoys + ["[unk]"], ensure_ascii=False))
+    rec.SetWords(True)
+    rec.SetPartialWords(True)
+    found = []
+    awake, quiet, asleep_for, fed, skipped = False, 0, 0, 0, 0
+
+    def check(result, final, now):
+        # Vosk's times count only the audio it received: for the clip, the skipped samples are added.
+        hit = path_of(result, final, fed / RATE, mapping, PAUSE_ONLY)
+        if not hit:
+            return False
+        agent, path, end, start = hit
+        end, start = end + skipped / RATE, start + skipped / RATE
+        if accepted(audio, levels, agent, path, start, end, now, window):
+            text = result.get("text", result.get("partial", ""))
+            found.append((round(now, 1), agent, f"{text} [{path}]", round(now - end, 2), path))
+        return True
+
+    for offset in range(0, len(audio), CHUNK_BYTES):
+        pos, count = offset // 2, len(audio[offset:offset + CHUNK_BYTES]) // 2
+        now = (pos + count) / RATE
+        voice = any(gate.accept(levels[pos // 320:(pos + count) // 320]))
+        if voice:
+            quiet = 0
+            start = pos
+            if not awake:
+                back = min(pre_roll, asleep_for)
+                skipped -= back
+                start = pos - back
+                awake = True
+                rec.Reset()
+        elif not awake:
+            skipped += count
+            asleep_for += count
+            continue
+        else:
+            quiet += count
+            if quiet >= hangover:
+                # Falls asleep again: closes the phrase in progress, which might end with the name.
+                check(json.loads(rec.FinalResult()), True, pos / RATE)
+                awake, asleep_for = False, count
+                skipped += count
+                continue
+            start = pos
+        chunk = audio[start * 2:(pos + count) * 2]
+        final = rec.AcceptWaveform(chunk)
+        fed += len(chunk) // 2
+        if check(json.loads(rec.Result() if final else rec.PartialResult()), final, now):
+            rec.Reset()
+    if awake:
+        check(json.loads(rec.FinalResult()), True, len(audio) / 2 / RATE)
+    if stats is not None:
+        stats[0] += fed
+        stats[1] += len(audio) // 2
+    return found
+
+
 def evaluate(job):
-    sazed, bart, (results, with_decoys, min_conf, window) = job
+    sazed, bart, (results, with_decoys, min_conf, window, doze) = job
     # Longer phrases first, as in WakeWords.kt.
     mapping = sorted([(p, "S") for p in sazed] + [(p, "B") for p in bart], key=lambda x: -len(x[0]))
     hits = {c: 0 for c in EXPECTED}
     wrong, false_alarms, missed, wrong_path = [], [], [], []
     delays = {"pause": [], "continuous": []}
+    awake = {"calls": [0, 0], "no": [0, 0]}  # samples given to Vosk, samples in all
     for category, name, audio in _clips:
-        found = triggers(audio, mapping, results, with_decoys, min_conf, window)
+        stats = awake["no" if EXPECTED[category] is None else "calls"]
+        found = triggers(audio, mapping, results, with_decoys, min_conf, window, doze, stats)
         expected = EXPECTED[category]
         if expected is None:
             hits[category] += len(found)
@@ -301,7 +402,8 @@ def evaluate(job):
     counted = CALLS + (("phrases-sazed", "phrases-bartimeus", "phone-phrases-sazed") if results.startswith("paths") else ())
     calls = sum(hits[c] for c in counted)
     score = calls - 3 * (len(false_alarms) + len(wrong))  # a false alarm weighs more than a missed call
-    return score, job, hits, wrong, false_alarms, missed, wrong_path, {k: sorted(v) for k, v in delays.items()}
+    awake = {k: (fed / total if total else 0) for k, (fed, total) in awake.items()}
+    return score, job, hits, wrong, false_alarms, missed, wrong_path, {k: sorted(v) for k, v in delays.items()}, awake
 
 
 def transcribe():
@@ -318,10 +420,12 @@ def main():
     if "--transcribe" in sys.argv:
         return transcribe()
     app = (SAZED_SETS[0], BART_SETS[0])
-    jobs = [app + (("paths", True, 0.0, CONFIRM_WINDOWS[0]),)]  # the app, first
-    jobs += [(s, b, (res, dec, 0.0, None)) for res, dec in MODES for s in SAZED_SETS for b in BART_SETS]
-    jobs += [app + (("paths", True, c, None),) for c in MIN_CONFS]
-    jobs += [app + (("paths", True, 0.0, w),) for w in CONFIRM_WINDOWS[1:]]
+    jobs = [app + (("paths", True, 0.0, CONFIRM_WINDOWS[0], DOZES[0]),)]  # the app, first
+    jobs += [app + (("paths", True, 0.0, CONFIRM_WINDOWS[0], None),)]  # the app with Vosk always awake
+    jobs += [app + (("paths", True, 0.0, CONFIRM_WINDOWS[0], d),) for d in DOZES[1:]]
+    jobs += [(s, b, (res, dec, 0.0, None, None)) for res, dec in MODES for s in SAZED_SETS for b in BART_SETS]
+    jobs += [app + (("paths", True, c, None, None),) for c in MIN_CONFS]
+    jobs += [app + (("paths", True, 0.0, w, None),) for w in CONFIRM_WINDOWS[1:]]
     with Pool(min(len(jobs), os.cpu_count()), initializer=init) as pool:
         results = pool.map(evaluate, jobs)
     clips = load_clips()
@@ -334,16 +438,19 @@ def main():
     print("false/hour = false alarms (and wrong agents) per hour of speech that must not trigger anything.\n")
     print("check = seconds before and after the name heard again by the full model (- without second check).\n")
     print("phoneS, phoneC, phoneB: real calls from the phone (Sazed with the pause, Sazed in one go, Bartimeus).\n")
-    print("score  sazed  phrS    bart   phrB    phoneS phoneC phoneB wrong   traps  speech   backgr   alarms   false/hour mode       decoys conf  check     phrases")
-    for score, (sazed, bart, (res, dec, conf, window)), hits, wrong, false_alarms, *_ in sorted(results, key=lambda r: -r[0]):
+    print("doze = intermittent Vosk (pre-roll/hangover in seconds; - always awake); awake = how much")
+    print("of the audio Vosk listens to, in the clips with the calls and in those without.\n")
+    print("score  sazed  phrS    bart   phrB    phoneS phoneC phoneB wrong   traps  speech   backgr   alarms   false/hour mode       decoys conf  check     doze     awake    phrases")
+    for score, (sazed, bart, (res, dec, conf, window, doze)), hits, wrong, false_alarms, *_, awake in sorted(results, key=lambda r: -r[0]):
         c = lambda k: f"{hits[k]:2}/{counts[k]:<2}"
         per_hour = (len(false_alarms) + len(wrong)) / negative_hours if negative_hours else 0
         print(f"{score:5}  {c('sazed')}  {c('phrases-sazed')}  {c('bartimeus')}  {c('phrases-bartimeus')}"
               f"  {c('phone-sazed')}  {c('phone-phrases-sazed')}  {c('phone-bartimeus')}"
               f"  {len(wrong):6}  {hits['traps']:5}  {hits['speech']:7}  {hits['background']:7}  {hits['alarms']:7}"
-              f"  {per_hour:9.0f}  {res:9}  {'yes' if dec else 'no':5}  {conf:4}  {'-' if not window else '%g/%g' % window:8}  {sazed} {bart}")
-    _, job, _, wrong, false_alarms, missed, wrong_path, delays = results[0]
-    print(f"\nThe app's configuration ({job[0]} {job[1]}, mode {job[2][0]}, with decoys, check {job[2][3]}):")
+              f"  {per_hour:9.0f}  {res:9}  {'yes' if dec else 'no':5}  {conf:4}  {'-' if not window else '%g/%g' % window:8}"
+              f"  {'-' if not doze else '%g/%g' % doze:7}  {'-' if not doze else '%d/%d%%' % (100 * awake['calls'], 100 * awake['no']):7}  {sazed} {bart}")
+    _, job, _, wrong, false_alarms, missed, wrong_path, delays, _ = results[0]
+    print(f"\nThe app's configuration ({job[0]} {job[1]}, mode {job[2][0]}, with decoys, check {job[2][3]}, doze {job[2][4]}):")
     for category, name, t, agent, text in false_alarms + wrong:
         print(f"  false alarm    {category}/{name} at {t}s -> {agent}: «{text}»")
     print(f"  missed         {', '.join(missed) or 'none'}")
