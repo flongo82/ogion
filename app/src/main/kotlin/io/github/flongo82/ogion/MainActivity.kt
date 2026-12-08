@@ -104,15 +104,19 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Only in the development build: listens to a test file instead of the microphone, to
-     * test the whole path on the phone without speaking (see dev/test-audio.sh).
+     * Only in the development build: listens to a test file instead of the microphone, to test
+     * the whole path on the phone without speaking (see dev/test-audio.sh), or sends a written
+     * phrase to Bartimaeus (see dev/test-ha.sh).
      */
     private fun startTest(intent: Intent?): Boolean {
-        val name = intent?.getStringExtra(ListeningService.EXTRA_TEST_AUDIO) ?: return false
+        val audio = intent?.getStringExtra(ListeningService.EXTRA_TEST_AUDIO)
+        val text = intent?.getStringExtra(ListeningService.EXTRA_TEST_TEXT)
+        if (audio == null && text == null) return false
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return false
-        ContextCompat.startForegroundService(
-            this, Intent(this, ListeningService::class.java).putExtra(ListeningService.EXTRA_TEST_AUDIO, name),
-        )
+        val service = Intent(this, ListeningService::class.java)
+        audio?.let { service.putExtra(ListeningService.EXTRA_TEST_AUDIO, it) }
+        text?.let { service.putExtra(ListeningService.EXTRA_TEST_TEXT, it) }
+        ContextCompat.startForegroundService(this, service)
         return true
     }
 

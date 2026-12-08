@@ -8,12 +8,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 LAST="$OGION_ROOT/tools/phone-ip"
 
 IP="${1:-$(cat "$LAST" 2>/dev/null || true)}"
+# The Home Assistant sandbox on the computer: the phone reaches it at its 127.0.0.1:8123.
+# The link is lost every time adb reconnects, so it is set up again here.
+sandbox() { adb -s "$1" reverse tcp:8123 tcp:8123 > /dev/null && echo "Home Assistant sandbox reachable from the phone at 127.0.0.1:8123."; }
 if [[ -z "$IP" ]]; then
     echo "Usage: $0 phone-IP (you find it in Developer options → Wireless debugging)" >&2
     exit 1
 fi
-if adb devices | grep -q "^$IP:[0-9]*[[:space:]]device"; then
+serial="$(adb devices | grep -o "^$IP:[0-9]*[[:space:]]device" | cut -f1 || true)"
+if [[ -n "$serial" ]]; then
     echo "Already connected to $IP."
+    sandbox "$serial"
     exit 0
 fi
 
@@ -26,6 +31,7 @@ for port in $PORTS; do
         adb devices | grep -q "^$IP:$port[[:space:]]device" || { adb disconnect "$IP:$port" >/dev/null; continue; }
         echo "$IP" > "$LAST"
         echo "Connected to $IP:$port."
+        sandbox "$IP:$port"
         exit 0
     fi
     adb disconnect "$IP:$port" >/dev/null 2>&1 || true

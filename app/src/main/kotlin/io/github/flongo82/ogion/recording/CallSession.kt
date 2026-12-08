@@ -11,7 +11,10 @@ import io.github.flongo82.ogion.wakeword.CallPath
  *   and, if nothing is said for [WAIT_SPEECH_MS], gives up;
  * - without a pause the recording starts right after the name ([initialAudio], kept aside by
  *   listening while Ogion was working out that it had been called).
- * In both cases it records until there is silence for [END_SILENCE_MS], at most [MAX_MS].
+ * In both cases it records until there is silence for [endSilenceMs], at most [maxMs].
+ * With [onAudio] every recorded chunk also goes elsewhere right away, for example to an agent
+ * that listens while one speaks; if it is the agent that notices the phrase has ended,
+ * [finish] closes earlier.
  *
  * It touches neither microphone nor speaker: it receives the audio and tells how it ended.
  */
@@ -20,6 +23,10 @@ class CallSession(
     val path: CallPath,
     private val gate: SpeechGate,
     initialAudio: ShortArray = ShortArray(0),
+    private val waitSpeechMs: Long = WAIT_SPEECH_MS,
+    private val maxMs: Int = MAX_MS,
+    private val onAudio: ((ShortArray, Int) -> Unit)? = null,
+    private val endSilenceMs: Int = END_SILENCE_MS,
 ) {
     sealed interface Outcome {
         /** Still going. */
@@ -70,7 +77,7 @@ class CallSession(
                     return check()
                 }
                 waitedSamples += count
-                return if (waitedSamples >= WAIT_SPEECH_MS * SAMPLE_RATE / 1000) Outcome.Empty else Outcome.Going
+                return if (waitedSamples >= waitSpeechMs * SAMPLE_RATE / 1000) Outcome.Empty else Outcome.Going
             }
             State.RECORDING -> {
                 record(samples, count, gate.accept(samples, count))
@@ -79,9 +86,22 @@ class CallSession(
         }
     }
 
+    /** True if, since the recording started, at least a little voice has been heard. */
+    val heardSpeech: Boolean get() = speechFrames > 0
+
+    /** How long it has been silent, in ms, after the last voice frame: tells when the phrase has ended. */
+    val trailingSilenceMs: Int get() = silentFrames * SpeechGate.FRAME_MS
+
+    /** Closes right away: how it ended with the audio received so far. */
+    fun finish(): Outcome {
+        if (state != State.RECORDING || speechFrames * SpeechGate.FRAME_MS < MIN_SPEECH_MS) return Outcome.Empty
+        return Outcome.Recorded(recording.toArray(minOf(recording.size, speechEnd + TAIL_SAMPLES)))
+    }
+
     private fun record(samples: ShortArray, count: Int, speech: BooleanArray) {
         val start = recording.size
         recording.append(samples, count)
+        onAudio?.invoke(samples, count)
         speech.forEachIndexed { f, isSpeech ->
             if (isSpeech) {
                 speechFrames++
@@ -95,8 +115,8 @@ class CallSession(
 
     private fun check(): Outcome {
         val silentMs = silentFrames * SpeechGate.FRAME_MS
-        val full = recording.size >= MAX_MS * SAMPLE_RATE / 1000
-        if (silentMs < END_SILENCE_MS && !full) return Outcome.Going
+        val full = recording.size >= maxMs * SAMPLE_RATE / 1000
+        if (silentMs < endSilenceMs && !full) return Outcome.Going
         if (speechFrames * SpeechGate.FRAME_MS < MIN_SPEECH_MS) return Outcome.Empty
         val end = if (full) recording.size else minOf(recording.size, speechEnd + TAIL_SAMPLES)
         return Outcome.Recorded(recording.toArray(end))
@@ -105,7 +125,7 @@ class CallSession(
     companion object {
         /** After the reply, how long to wait for speech to start. */
         const val WAIT_SPEECH_MS = 5_000L
-        /** The silence that ends the message. */
+        /** The silence that ends the message (for a voice note: one can pause to think). */
         const val END_SILENCE_MS = 2_000
         /** The longest message. */
         const val MAX_MS = 120_000

@@ -13,6 +13,20 @@ object OgionState {
 
     data class Call(val timeMillis: Long, val agent: Agent, val heard: String)
 
+    /**
+     * The last exchange with an agent: what reached it, what it replied, in which
+     * conversation, whether it expects a reply; or else what went wrong.
+     */
+    data class Exchange(
+        val agent: Agent,
+        val sent: String?,
+        val reply: String?,
+        val conversationId: String?,
+        val expectsReply: Boolean,
+        val error: String?,
+        val timeMillis: Long = System.currentTimeMillis(),
+    )
+
     private const val MAX_CALLS = 20
 
     private val _status = MutableStateFlow(Status.STOPPED)
@@ -31,6 +45,9 @@ object OgionState {
     private val _silenced = MutableStateFlow(false)
     /** True if Android has silenced the microphone (it happens during phone calls). */
     val silenced: StateFlow<Boolean> = _silenced.asStateFlow()
+
+    private val _exchange = MutableStateFlow<Exchange?>(null)
+    val exchange: StateFlow<Exchange?> = _exchange.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -55,6 +72,10 @@ object OgionState {
 
     fun setRecordingFor(agent: Agent?) {
         _recordingFor.value = agent
+    }
+
+    fun setExchange(exchange: Exchange) {
+        _exchange.value = exchange
     }
 
     fun setError(message: String) {

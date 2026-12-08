@@ -27,6 +27,9 @@ In Ursula K. Le Guin's *Earthsea* cycle, Ogion the Silent is the wizard who list
 - **The sazed bot** is in `secrets/sazed-bot.properties`, outside git: the name (without @) and the numeric ID, which the app shows at the first login. The build fixes them in the app; without the file the app looks for no bot and sends nothing.
 - **`api_id` and `api_hash` are entered in the app** together with number, code and password: they are neither in the repository nor in the APK. On the phone they are encrypted with an Android Keystore key, like the key that encrypts the TDLib database, where the account login lives.
 - **Only allowed requests reach Telegram** ([Guard.kt](app/src/main/kotlin/io/github/flongo82/ogion/telegram/Guard.kt)): login, finding and checking the bot, and sending a voice note to its chat. No texts, forwards, deletions or reads of other conversations.
+- **Ogion talks to the agents through a single interface** ([AgentLink.kt](app/src/main/kotlin/io/github/flongo82/ogion/link/AgentLink.kt)): it sends voice or text and gets back a reply (text, later also audio), the ongoing conversation and whether the agent expects a reply. The rest of Ogion does not know who is on the other side. The first adapter, [AssistLink](app/src/main/kotlin/io/github/flongo82/ogion/link/AssistLink.kt), reaches any agent inside Home Assistant with an Assist pipeline over the WebSocket API: Ogion sends the voice while you speak and HA does transcription, agent and reply. Sazed stays on Telegram voice notes for now.
+- **Home Assistant with the speaker's token**, never a shared service token: HA decides what that user may control. Address, token, pipeline and language are in `secrets/home-assistant.properties`, outside git; the build fixes them in the APK, which therefore contains the token and must not be given to others. Without the file Bartimaeus shows as not connected.
+- **Cleartext traffic only to the phone itself** (`127.0.0.1` and `localhost`, for the development sandbox via `adb reverse`): to any other address the app accepts only encrypted connections.
 - **Fixed signing key** in `secrets/`: with the same key, updates keep the app's data, Telegram login included. Android backups of the app's data are disabled.
 
 ## Status
@@ -38,6 +41,7 @@ First milestone: an APK that listens, recognizes the two words, sends the voice 
 3. Recording until the end of speech, and an OGG/Opus voice note. *Done on 2026-12-07: tried live on both paths, with the screen on and off, on the cable and on battery.* Two paths: if I stop after the name, the agent replies aloud and then listens to me; if I keep talking in one breath, Ogion only makes a short sound and records from right after the name. If I say nothing after the reply, it does not record; before sending, a few seconds to cancel.
 4. TDLib (built in Podman), Telegram login and sending to the sazed bot. *Done on 2026-12-08: login from the phone, bot ID fixed, first real voice note sent on its own 10 seconds after the end of the recording. Still to test: the "Send" button on old voice notes and sending without network.* Voice notes recorded since the bot was first verified are sent on their own; earlier ones are sent by hand. The state of each voice note (to send, sent, not sent) shows on the screen.
 5. Tests on the phone: battery, reboot, phone calls, no network.
+6. Bartimaeus connected to Home Assistant. *In progress: common interface for the agents, adapter for Assist, conversation that continues across turns (5 minutes) and mic reopened when the agent expects a reply, tried out with a fake Home Assistant in the tests.* Still to do: the test from the phone against the sandbox with text and, with Whisper, the one by voice.
 
 ## The wake words
 
@@ -107,6 +111,25 @@ id=0
 ```
 
 With `id=0` the app, after login, finds the bot by name and shows its ID on the screen, without sending it anything: copy it into the file and rebuild.
+
+Home Assistant goes in `secrets/home-assistant.properties`, outside git; here too, after every change, rebuild:
+
+```properties
+url=http://127.0.0.1:8123
+token=
+pipeline=
+language=it
+```
+
+`token` is a long-lived access token of the user who speaks (in HA: profile → Security → Long-lived access tokens). `pipeline` is the ID of the agent's Assist pipeline: empty means HA's preferred one, but it is best to always set it (in the sandbox the preferred one is in English). The reply arrives as text and the phone reads it aloud; if the agent has nothing to say, Ogion stays silent after the end-of-phrase sound. `language` is the language in which the phone reads the replies. `127.0.0.1` is the sandbox on the computer, reached from the phone with `adb reverse`; a real Home Assistant needs an `https://` address.
+
+To test Bartimaeus without speaking, with the sandbox running and the phone connected:
+
+```bash
+dev/test-ha.sh "accendi la luce della cucina"
+```
+
+The bridge between the two 8123 ports (adb reverse) is lost every time adb reconnects to the phone, even if the phone still shows as connected: during voice tests it is best to keep `dev/ha-bridge.sh` running, which checks it every 3 seconds and sets it up again. The test script connects the phone's port 8123 to the computer's, sends the phrase to Ogion as if I had said it and shows the reply and the conversation from the diary; Ogion speaks the reply. A second phrase within 5 minutes continues the same conversation.
 
 The word lab is in `dev/word-lab`:
 

@@ -24,6 +24,23 @@ val sazedBotUsername: String = sazedBotProps.getProperty("username", "").trim().
 val sazedBotId: Long = sazedBotProps.getProperty("id", "0").trim().toLongOrNull()
     ?: error("secrets/sazed-bot.properties: the bot ID must be a number")
 
+// Home Assistant, for Bartimaeus and for any agent inside HA: address, long-lived token of
+// the user who speaks, pipeline (empty: HA's preferred one) and language of the replies read
+// out by the phone. It lives in secrets/ (outside git) and the build pins it into the app,
+// token included: the APK must not be given to anyone. Without the file Bartimaeus stays
+// "not connected".
+val haProps = Properties().apply {
+    rootProject.file("secrets/home-assistant.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun haProperty(name: String, default: String, valid: Regex): String =
+    haProps.getProperty(name, default).trim().also {
+        require(valid.matches(it)) { "secrets/home-assistant.properties: invalid value for $name" }
+    }
+val haUrl = haProperty("url", "", Regex("(https?://[A-Za-z0-9.:\\[\\]_-]+/?)?")).removeSuffix("/")
+val haToken = haProperty("token", "", Regex("[A-Za-z0-9._-]*"))
+val haPipeline = haProperty("pipeline", "", Regex("[A-Za-z0-9_-]*"))
+val haLanguage = haProperty("language", "it", Regex("[a-z]{2}(-[A-Z]{2})?"))
+
 android {
     namespace = "io.github.flongo82.ogion"
     // API 37.2: the Compose 1.13 libraries require at least 37.1. It does not change the app's
@@ -40,6 +57,10 @@ android {
 
         buildConfigField("String", "SAZED_BOT_USERNAME", "\"$sazedBotUsername\"")
         buildConfigField("long", "SAZED_BOT_ID", "${sazedBotId}L")
+        buildConfigField("String", "HA_URL", "\"$haUrl\"")
+        buildConfigField("String", "HA_TOKEN", "\"$haToken\"")
+        buildConfigField("String", "HA_PIPELINE", "\"$haPipeline\"")
+        buildConfigField("String", "HA_LANGUAGE", "\"$haLanguage\"")
 
         // Only the phone's architecture: Vosk, JNA and TDLib native libraries are heavy.
         ndk {
@@ -92,6 +113,12 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.vosk.android)
+    // WebSocket to Home Assistant (Apache 2.0).
+    implementation(libs.okhttp)
+    // Already in the app with Compose: here for the agent adapters.
+    implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    // In tests Android's org.json does not work (public domain).
+    testImplementation(libs.org.json)
 }

@@ -73,6 +73,18 @@
         <item>Cinquemila anni di storia, e mi chiami da un telefono che non sa ancora dove trovarmi.</item>
         <item>Mi hai evocato, ma il cerchio non è ancora tracciato. Riprova più avanti.</item>
     </string-array>
+    <!-- Bartimaeus connected, when you call him and wait: very short, then it is your turn. -->
+    <string-array name="reply_bartimaeus_ready">
+        <item>Dimmi.</item>
+        <item>Sì?</item>
+        <item>Ti ascolto.</item>
+    </string-array>
+    <!-- When the exchange with an agent fails: a short sentence, the details in the log. -->
+    <string name="link_unreachable">Non riesco a collegarmi.</string>
+    <string name="link_timeout">Nessuna risposta, per ora.</string>
+    <string name="link_refused">Il collegamento non è autorizzato.</string>
+    <string name="link_not_understood">Non ho capito.</string>
+    <string name="link_agent">Qualcosa non ha funzionato.</string>
     <string name="note_title">Vocale per %1$s · %2$d:%3$02d</string>
     <string name="note_text">Tra poco sarà pronto per l\'invio. Se non va bene, annullalo.</string>
     <string name="note_cancel">Annulla</string>

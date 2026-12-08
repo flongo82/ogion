@@ -7,6 +7,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import io.github.flongo82.ogion.OgionState
 import io.github.flongo82.ogion.R
+import io.github.flongo82.ogion.link.LinkFailure
+import io.github.flongo82.ogion.link.Reply
 import io.github.flongo82.ogion.notifications.Notifications
 import io.github.flongo82.ogion.wakeword.CallPath
 import io.github.flongo82.ogion.wakeword.Detection
@@ -15,9 +17,9 @@ import io.github.flongo82.ogion.wakeword.Detection
 object Reactions {
 
     /**
-     * Vibrates and answers: with a pause the agent speaks; without a pause a sound is enough, so
-     * as not to cover whoever is speaking. Bartimaeus, until it is connected, always says aloud
-     * that it is not.
+     * Vibrates and answers: with a pause the agent speaks; without a pause a sound is enough,
+     * so as not to cover whoever is speaking. Bartimaeus, if it is not connected, always says
+     * aloud that it is not.
      */
     fun onCalled(context: Context, detection: Detection, voice: Voice?, chime: Chime) {
         val agent = detection.agent
@@ -45,6 +47,33 @@ object Reactions {
         if (phrases == null || voice?.say(agent, pick(context, phrases)) != true) chime.nothing()
     }
 
+    /**
+     * The agent's reply: its voice, if it sent it (not yet: for now only the text), otherwise the
+     * text read by text-to-speech. True if the agent started speaking. If the agent has nothing
+     * to say (it happens, for example after a "no") it stays silent: the end-of-phrase sound has
+     * already said that the voice reached it. If there is no text-to-speech, the end sound in
+     * place of the reply.
+     */
+    fun onReply(context: Context, agent: Agent, reply: Reply, voice: Voice?, chime: Chime): Boolean {
+        val text = reply.text?.trim().orEmpty()
+        if (text.isEmpty()) return false
+        if (voice?.say(agent, text) == true) return true
+        chime.recorded()
+        return false
+    }
+
+    /** The exchange with the agent failed: a short phrase; the details stay in the log. */
+    fun onFailure(context: Context, agent: Agent, reason: LinkFailure.Reason, voice: Voice?, chime: Chime) {
+        val phrase = when (reason) {
+            LinkFailure.Reason.UNREACHABLE -> R.string.link_unreachable
+            LinkFailure.Reason.TIMEOUT -> R.string.link_timeout
+            LinkFailure.Reason.REFUSED -> R.string.link_refused
+            LinkFailure.Reason.NOT_UNDERSTOOD -> R.string.link_not_understood
+            LinkFailure.Reason.AGENT -> R.string.link_agent
+        }
+        if (voice?.say(agent, context.getString(phrase)) != true) chime.nothing()
+    }
+
     /** The last phrase said for each list, so as not to repeat the same one twice in a row. */
     private val lastPicked = mutableMapOf<Int, Int>()
 
@@ -66,7 +95,7 @@ object Reactions {
 
     private fun replies(agent: Agent): Int = when (agent) {
         Agent.SAZED -> R.array.reply_sazed
-        Agent.BARTIMAEUS -> R.array.reply_bartimaeus
+        Agent.BARTIMAEUS -> if (agent.connected) R.array.reply_bartimaeus_ready else R.array.reply_bartimaeus
     }
 
     /** One short vibration for Sazed, two for Bartimaeus: you can tell who answered even with the screen off. */

@@ -7,6 +7,7 @@ import io.github.flongo82.ogion.listening.TestAudio
 import io.github.flongo82.ogion.listening.TestAudio.plus
 import io.github.flongo82.ogion.wakeword.CallPath
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +82,56 @@ class CallSessionTest {
         val (outcome, at) = run(session, TestAudio.speechLike(CallSession.MAX_MS + 1000))
         assertTrue(outcome is CallSession.Outcome.Recorded)
         assertEquals(CallSession.MAX_MS, at)
+    }
+
+    @Test
+    fun `the recorded voice also goes to the agent right away`() {
+        val sent = mutableListOf<ShortArray>()
+        val initial = TestAudio.voice(500)
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate(), initial,
+            onAudio = { samples, count -> sent += samples.copyOf(count) })
+        val (outcome, _) = run(session, TestAudio.voice(1000) + TestAudio.noise(3000))
+        val recorded = (outcome as CallSession.Outcome.Recorded).pcm
+        val streamed = sent.fold(ShortArray(0)) { all, chunk -> all + chunk }
+        // The agent gets it all, from the audio after the name to the last chunk, tail included.
+        assertTrue(streamed.size >= recorded.size)
+        assertTrue(streamed.copyOf(recorded.size).contentEquals(recorded))
+        assertEquals(initial.size, sent.first().size)
+    }
+
+    @Test
+    fun `the agent can close earlier`() {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate())
+        run(session, TestAudio.voice(1000))
+        val outcome = session.finish()
+        assertTrue(outcome is CallSession.Outcome.Recorded)
+        val length = ms((outcome as CallSession.Outcome.Recorded).pcm.size)
+        assertTrue("length $length ms", length in 1000..1300)
+    }
+
+    @Test
+    fun `if the agent closes before anyone speaks there is no message`() {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate())
+        run(session, TestAudio.noise(1000))
+        assertFalse(session.heardSpeech)
+        assertSame(CallSession.Outcome.Empty, session.finish())
+    }
+
+    @Test
+    fun `for a live agent one second of silence is enough`() {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate(), endSilenceMs = 1_000)
+        // A "sì": half a second of voice, then silence.
+        val (outcome, at) = run(session, TestAudio.voice(500) + TestAudio.noise(3000))
+        assertTrue(outcome is CallSession.Outcome.Recorded)
+        assertEquals(500 + 1_000, at, 100.0)
+    }
+
+    @Test
+    fun `knows how long ago the phrase ended`() {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate())
+        run(session, TestAudio.voice(1000) + TestAudio.noise(700))
+        assertTrue(session.heardSpeech)
+        assertEquals(700, session.trailingSilenceMs, 40.0)
     }
 
     private fun assertEquals(expected: Int, actual: Int, tolerance: Double) =

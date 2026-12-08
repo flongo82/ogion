@@ -9,6 +9,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice as TtsVoice
 import android.util.Log
+import io.github.flongo82.ogion.link.Links
 import java.util.Locale
 
 /**
@@ -31,6 +32,10 @@ class Voice(context: Context) : AutoCloseable {
     @Volatile private var quietSince = 0L
     @Volatile private var voices: Map<Agent, TtsVoice> = emptyMap()
 
+    /** When the last phrase was heard starting (elapsedRealtime): to measure reply times. */
+    @Volatile var startedAt = 0L
+        private set
+
     private val tts = TextToSpeech(context.applicationContext) { status -> onInit(status) }
 
     private fun onInit(status: Int) {
@@ -38,21 +43,23 @@ class Voice(context: Context) : AutoCloseable {
             Log.w(TAG, "Text-to-speech not available ($status)")
             return
         }
-        val language = tts.setLanguage(Locale.ITALIAN)
+        val language = tts.setLanguage(LOCALE)
         if (language < TextToSpeech.LANG_AVAILABLE) {
-            Log.w(TAG, "No Italian voice in text-to-speech ($language)")
+            Log.w(TAG, "No voice for $LOCALE in text-to-speech ($language)")
             return
         }
         tts.setAudioAttributes(attributes)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) {
+                startedAt = SystemClock.elapsedRealtime()
+            }
             override fun onDone(utteranceId: String?) = finished()
             override fun onError(utteranceId: String?, errorCode: Int) = finished()
             @Deprecated("Replaced by onError(utteranceId, errorCode)")
             override fun onError(utteranceId: String?) = finished()
         })
-        val italian = tts.voices.orEmpty().filter { it.locale.language == "it" }
-        Log.i(TAG, "Text-to-speech ${tts.defaultEngine}, voice ${tts.voice?.name}; Italian voices: " +
+        val italian = tts.voices.orEmpty().filter { it.locale.language == LOCALE.language }
+        Log.i(TAG, "Text-to-speech ${tts.defaultEngine}, voice ${tts.voice?.name}; $LOCALE voices: " +
             italian.joinToString { it.name + if (it.isNetworkConnectionRequired) " (network)" else "" })
         voices = Agent.entries.mapNotNull { agent ->
             italian.firstOrNull { it.name == voiceName(agent) && !it.isNetworkConnectionRequired }?.let { agent to it }
@@ -117,6 +124,8 @@ class Voice(context: Context) : AutoCloseable {
     private companion object {
         const val TAG = "Ogion"
         const val UTTERANCE_ID = "reply"
+        /** The language of Ogion and of the agents' replies: Italian, unless configured otherwise. */
+        val LOCALE: Locale = Locale.forLanguageTag(Links.REPLY_LANGUAGE)
         /** How long to ignore the mic after the reply ends, because of the room's echo. */
         const val ECHO_MS = 400L
     }
