@@ -190,6 +190,11 @@ private fun SazedLine(sazed: Telegram.Sazed) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
         )
+        Telegram.Sazed.NotConfigured -> Text(
+            stringResource(R.string.sazed_not_configured),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
     }
 }
 

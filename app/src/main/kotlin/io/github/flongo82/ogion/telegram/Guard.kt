@@ -8,8 +8,11 @@ import org.drinkless.tdlib.TdApi
  * forwards, deletions or reads of other conversations.
  */
 internal object Guard {
-    /** [verifiedChatId]: the bot's chat, already verified; 0 if it is not yet. */
-    fun allowed(query: TdApi.Function<*>, verifiedChatId: Long): Boolean = when (query) {
+    /**
+     * [verifiedChatId]: the bot's chat, already verified; 0 if it is not yet. [pinnedId]: the
+     * bot's pinned ID (0 if there is none), to be changed only in tests.
+     */
+    fun allowed(query: TdApi.Function<*>, verifiedChatId: Long, pinnedId: Long = SazedBot.USER_ID): Boolean = when (query) {
         is TdApi.SetTdlibParameters,
         is TdApi.SetAuthenticationPhoneNumber,
         is TdApi.CheckAuthenticationCode,
@@ -24,7 +27,7 @@ internal object Guard {
         is TdApi.GetChat,
         is TdApi.GetUser -> true
         is TdApi.SendMessage ->
-            SazedBot.USER_ID != 0L && verifiedChatId == SazedBot.USER_ID && query.chatId == verifiedChatId &&
+            pinnedId != 0L && verifiedChatId == pinnedId && query.chatId == verifiedChatId &&
                 query.inputMessageContent is TdApi.InputMessageVoiceNote
         else -> false
     }

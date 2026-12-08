@@ -12,6 +12,18 @@ val keystoreProps = Properties().apply {
     rootProject.file("secrets/firma.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
+// The sazed bot, the only chat Ogion can write to: name and numeric ID in secrets/
+// (outside git), pinned into the app at build time. Without the file the app looks for no
+// bot and sends nothing.
+val sazedBotProps = Properties().apply {
+    rootProject.file("secrets/sazed-bot.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+val sazedBotUsername: String = sazedBotProps.getProperty("username", "").trim().removePrefix("@").also {
+    require(Regex("[A-Za-z0-9_]{0,32}").matches(it)) { "secrets/sazed-bot.properties: invalid bot name" }
+}
+val sazedBotId: Long = sazedBotProps.getProperty("id", "0").trim().toLongOrNull()
+    ?: error("secrets/sazed-bot.properties: the bot ID must be a number")
+
 android {
     namespace = "io.github.flongo82.ogion"
     // API 37.2: the Compose 1.13 libraries require at least 37.1. It does not change the app's
@@ -25,6 +37,9 @@ android {
         targetSdk = 36 // Android 16, the phone's version
         versionCode = 4
         versionName = "0.4.0"
+
+        buildConfigField("String", "SAZED_BOT_USERNAME", "\"$sazedBotUsername\"")
+        buildConfigField("long", "SAZED_BOT_ID", "${sazedBotId}L")
 
         // Only the phone's architecture: Vosk, JNA and TDLib native libraries are heavy.
         ndk {
@@ -66,6 +81,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

@@ -24,7 +24,7 @@ In Ursula K. Le Guin's *Earthsea* cycle, Ogion the Silent is the wizard who list
 - **Order:** first the app with sazed, then Bartimaeus.
 - **Phone:** Samsung Galaxy S22 Ultra, One UI 8.0, Android 16. The app targets Android 16 (`targetSdk` 36) and installs on Android 10 and later (`minSdk` 29, the first with built-in Opus encoding and OGG files).
 - **The words as I say them:** "Bartimeus" is *bar-ti-MÈ-us*; "Sazed" is *sèi-zed*, with a distinct z (as in English, /ˈseɪzɛd/). Vosk's Italian model does not know them: it rebuilds them from words it knows ("sei zed", "said", "bartimeo"...), chosen by trying them on my recordings.
-- **The sazed bot**: its name and numeric ID, which the app shows at the first login, are fixed in the code.
+- **The sazed bot** is in `secrets/sazed-bot.properties`, outside git: the name (without @) and the numeric ID, which the app shows at the first login. The build fixes them in the app; without the file the app looks for no bot and sends nothing.
 - **`api_id` and `api_hash` are entered in the app** together with number, code and password: they are neither in the repository nor in the APK. On the phone they are encrypted with an Android Keystore key, like the key that encrypts the TDLib database, where the account login lives.
 - **Only allowed requests reach Telegram** ([Guard.kt](app/src/main/kotlin/io/github/flongo82/ogion/telegram/Guard.kt)): login, finding and checking the bot, and sending a voice note to its chat. No texts, forwards, deletions or reads of other conversations.
 - **Fixed signing key** in `secrets/`: with the same key, updates keep the app's data, Telegram login included. Android backups of the app's data are disabled.
@@ -36,7 +36,7 @@ First milestone: an APK that listens, recognizes the two words, sends the voice 
 1. Tools and an empty app installed on the phone. *Done on 2026-12-07.*
 2. Continuous listening with Vosk and the word lab; alert for Bartimaeus. *Done on 2026-12-07.*
 3. Recording until the end of speech, and an OGG/Opus voice note. *Done on 2026-12-07: tried live on both paths, with the screen on and off, on the cable and on battery.* Two paths: if I stop after the name, the agent replies aloud and then listens to me; if I keep talking in one breath, Ogion only makes a short sound and records from right after the name. If I say nothing after the reply, it does not record; before sending, a few seconds to cancel.
-4. TDLib (built in Podman), Telegram login and sending to the sazed bot. *Done on 2026-12-08: login from the phone, bot ID fixed in the code, first real voice note sent on its own 10 seconds after the end of the recording. Still to test: the "Send" button on old voice notes and sending without network.* Voice notes recorded since the bot was first verified are sent on their own; earlier ones are sent by hand. The state of each voice note (to send, sent, not sent) shows on the screen.
+4. TDLib (built in Podman), Telegram login and sending to the sazed bot. *Done on 2026-12-08: login from the phone, bot ID fixed, first real voice note sent on its own 10 seconds after the end of the recording. Still to test: the "Send" button on old voice notes and sending without network.* Voice notes recorded since the bot was first verified are sent on their own; earlier ones are sent by hand. The state of each voice note (to send, sent, not sent) shows on the screen.
 5. Tests on the phone: battery, reboot, phone calls, no network.
 
 ## The wake words
@@ -98,6 +98,15 @@ Vosk's Italian model (vosk-model-small-it-0.22, open source) is not in git: `dev
 
 TDLib (1.8.71, Boost license, open source) is not in git either: `dev/tdlib.sh` builds it in a rootless Podman container, with the official Android recipe cut down to the phone (arm64-v8a, Android 10 and later), and puts the native library and the Java classes in `app/tdlib`. The first time it downloads about 2 GB and takes about twenty minutes; the archive stays in `tools/tdlib`, and at the end it deletes the build images. With TDLib the development build of the APK weighs about 110 MB.
 
+The sazed bot goes in `secrets/sazed-bot.properties`, outside git; after every change, rebuild:
+
+```properties
+username=bot_name
+id=0
+```
+
+With `id=0` the app, after login, finds the bot by name and shows its ID on the screen, without sending it anything: copy it into the file and rebuild.
+
 The word lab is in `dev/word-lab`:
 
 ```bash
@@ -114,3 +123,7 @@ The recordings stay in `recordings/`, outside git. The tests run in a rootless P
 The phone is paired only once: Developer options → Wireless debugging → "Pair device with pairing code", then `adb pair IP:PORT CODE` with the values from that window. After that, `dev/connect.sh IP` is enough; it remembers the IP for the next times.
 
 Google's Android SDK is not open source: its terms apply by using it. The `android` command of the cmdline-tools sends usage statistics to Google by default; the scripts always run it with `--no-metrics`.
+
+## License
+
+Ogion's code is licensed under Apache 2.0 ([LICENSE](LICENSE)). What it uses is open source too: Vosk and its Italian model (Apache 2.0), JNA (Apache 2.0 or LGPL), TDLib (Boost 1.0), the AndroidX and Compose libraries (Apache 2.0). The exceptions are Google's text-to-speech, already on the phone and not included in the app, and the Android SDK, whose terms are Google's.

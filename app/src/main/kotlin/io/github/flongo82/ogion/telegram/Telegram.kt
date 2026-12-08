@@ -44,11 +44,13 @@ object Telegram {
         data object Unknown : Sazed
         /** Found and verified: voice notes can go out. */
         data class Verified(val userId: Long) : Sazed
-        /** Found by name, but the ID is not pinned in the code yet: no sending. */
+        /** Found by name, but the ID is not in secrets/sazed-bot.properties yet: no sending. */
         data class NotPinned(val userId: Long) : Sazed
         /** The name leads to another ID, or to something that is not a bot: no sending. */
         data class Mismatch(val userId: Long) : Sazed
         data class NotFound(val reason: String) : Sazed
+        /** No bot in secrets/sazed-bot.properties: the app looks for nothing and sends nothing. */
+        data object NotConfigured : Sazed
     }
 
     private val _state = MutableStateFlow<State>(State.NoKeys)
@@ -278,6 +280,10 @@ object Telegram {
      * name and with the ID pinned in [SazedBot]. Only then can the voice notes go out.
      */
     private fun findSazed() {
+        if (SazedBot.USERNAME.isEmpty()) {
+            _sazed.value = Sazed.NotConfigured
+            return
+        }
         send(TdApi.SearchPublicChat(SazedBot.USERNAME)) { chat ->
             when {
                 chat is TdApi.Chat && chat.type is TdApi.ChatTypePrivate ->

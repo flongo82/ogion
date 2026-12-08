@@ -108,9 +108,10 @@
     <string name="telegram_error">Error: %1$s</string>
     <string name="sazed_searching">Looking for the bot @%1$s…</string>
     <string name="sazed_verified">Voice notes go to @%1$s (ID %2$d).</string>
-    <string name="sazed_not_pinned">Found @%1$s, ID %2$d. The ID is not pinned in the code yet: until it is, nothing is sent.</string>
+    <string name="sazed_not_pinned">Found @%1$s, ID %2$d. The ID is not in secrets/sazed-bot.properties yet: until it is, nothing is sent.</string>
     <string name="sazed_mismatch">Warning: @%1$s leads to ID %2$d, which is not the expected bot. Nothing is sent.</string>
     <string name="sazed_not_found">Can\'t find @%1$s: %2$s.</string>
+    <string name="sazed_not_configured">No sazed bot: write its name and ID in secrets/sazed-bot.properties and rebuild. Until then, nothing is sent.</string>
     <string name="resume_title">Ogion is not listening</string>
     <string name="resume_text">Tap to resume listening.</string>
     <string name="error_title">Ogion stopped listening</string>
