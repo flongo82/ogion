@@ -19,7 +19,10 @@ import io.github.flongo82.ogion.agents.Voice
 import io.github.flongo82.ogion.notifications.Notifications
 import io.github.flongo82.ogion.recording.CallSession
 import io.github.flongo82.ogion.recording.VoiceNotes
+import io.github.flongo82.ogion.telegram.Telegram
 import io.github.flongo82.ogion.wakeword.CallPath
+import io.github.flongo82.ogion.wakeword.Detection
+import io.github.flongo82.ogion.wakeword.NameCheck
 import io.github.flongo82.ogion.wakeword.VoskDetector
 import io.github.flongo82.ogion.wakeword.VoskModelInstaller
 import io.github.flongo82.ogion.wakeword.WakeWords
@@ -44,6 +47,8 @@ class ListeningService : Service() {
     private val debuggable by lazy { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
     /** Development build only: the test diary in files/diary.txt. */
     private val diary by lazy { if (debuggable) Diary(filesDir) else null }
+    /** Development build only: the audio around every call, for the lab. */
+    private val clips by lazy { if (debuggable) CallClips(filesDir) else null }
 
     /** Writes to the Android log and, in the development build, to the diary. */
     private fun note(message: String, debug: Boolean = false) {
@@ -104,8 +109,10 @@ class ListeningService : Service() {
     private fun listen(testAudio: File?) {
         try {
             VoiceNotes.load(this)
+            Telegram.start(this)
             val modelDir = VoskModelInstaller.install(this)
             VoskDetector(modelDir, WakeWords.loadDecoys(assets)).use { detector ->
+                note("Second check ready in ${detector.warmUp()} ms", debug = true)
                 val source = if (testAudio != null) WavSource(testAudio) else Microphone(::onSilenced)
                 source.use { loop(it, detector) }
             }
@@ -168,9 +175,28 @@ class ListeningService : Service() {
             OgionState.setHeard(detector.lastHeard)
             val now = SystemClock.elapsedRealtime()
             if (detection == null || now - lastCall <= COOLDOWN_MS) continue
-            lastCall = now
             val sinceName = (ring.position - detection.nameEndSample) * 1000 / SAMPLE_RATE
-            note("Call: ${detection.agent}, ${detection.path}, «${detection.heard}», name ended $sinceName ms ago")
+            val sound = soundAround(detection, ring, gate)
+            val loud = sound.voiceFraction >= NameCheck.MIN_VOICE_FRACTION
+            val check = if (loud && NameCheck.needsTranscript(detection.agent, detection.path, sound)) {
+                transcribe(detector, detection, ring)
+            } else {
+                null
+            }
+            val verdict = NameCheck.verdict(detection.agent, detection.path, sound, check?.transcript)
+            val accepted = verdict == NameCheck.Verdict.Accepted
+            val clip = clips?.let { saveClip(it, detection, ring, accepted) }
+            val details = "${detection.agent}, ${detection.path}, «${detection.heard}», name ended $sinceName ms ago, " +
+                "voice ${(sound.voiceFraction * 100).toInt()}%, silence before ${"%.2f".format(sound.silenceBefore)} s" +
+                (check?.let { ", the full model hears «${it.transcript}» (${it.millis} ms)" } ?: "") +
+                (clip?.let { ", audio in calls/${it.name}" } ?: "")
+            if (!accepted) {
+                val why = if (verdict == NameCheck.Verdict.TooWeak) "too weak" else "not confirmed"
+                note("Rejected ($why): $details")
+                continue
+            }
+            lastCall = now
+            note("Call: $details")
             Reactions.onCalled(this, detection, voice, chime)
             if (detection.agent.connected) {
                 val initial = if (detection.path == CallPath.CONTINUOUS) {
@@ -237,6 +263,42 @@ class ListeningService : Service() {
         }
     }
 
+    /** What the full model heard, without grammar, and in how long. */
+    private class Check(val transcript: String, val millis: Long)
+
+    /** For each 20 ms frame around the name, if it is voice: how loud the name is and if silence came before. */
+    private fun soundAround(detection: Detection, ring: AudioRing, gate: SpeechGate): NameCheck.Sound {
+        val from = maxOf(ring.oldest, detection.nameStartSample - SOUND_BEFORE_SAMPLES)
+        val voice = gate.classify(ring.slice(from, detection.nameEndSample))
+        val frame = SpeechGate.FRAME_SAMPLES
+        return NameCheck.Sound(
+            voice,
+            ((detection.nameStartSample - from) / frame).toInt(),
+            ((detection.nameEndSample - from) / frame).toInt(),
+        )
+    }
+
+    /** Has the full model listen again to the audio around the name (see [WakeWords.confirmed]). */
+    private fun transcribe(detector: VoskDetector, detection: Detection, ring: AudioRing): Check {
+        val maxName = (NameCheck.NAME_MAX_S * SAMPLE_RATE).toLong()
+        val start = maxOf(detection.nameStartSample, detection.nameEndSample - maxName) -
+            (WakeWords.CONFIRM_BEFORE_S * SAMPLE_RATE).toLong()
+        val end = detection.nameEndSample + (WakeWords.CONFIRM_AFTER_S * SAMPLE_RATE).toLong()
+        val started = SystemClock.elapsedRealtime()
+        val transcript = detector.transcribe(ring.slice(start, end))
+        return Check(transcript, SystemClock.elapsedRealtime() - started)
+    }
+
+    /** Saves, without stopping listening, the audio from a few seconds before the name ended to now. */
+    private fun saveClip(clips: CallClips, detection: Detection, ring: AudioRing, accepted: Boolean): File {
+        val file = clips.fileFor(detection, accepted)
+        val pcm = ring.since(detection.nameEndSample - CallClips.BEFORE_NAME_SAMPLES)
+        saver.execute {
+            runCatching { clips.save(file, pcm) }.onFailure { Log.w(TAG, "Call audio not saved", it) }
+        }
+        return file
+    }
+
     private fun save(agent: Agent, pcm: ShortArray, gate: SpeechGate) {
         note("Voice note for $agent: ${pcm.size * 1000L / SAMPLE_RATE} ms (background noise ${gate.floor.toInt()})")
         val context = applicationContext
@@ -300,5 +362,7 @@ class ListeningService : Service() {
          * Vosk: better a fragment of "zed" than the start of the first word cut off.
          */
         private const val NAME_MARGIN_SAMPLES = SAMPLE_RATE * 80 / 1000
+        /** How much audio before the name to look at for silence: more than what [NameCheck] needs. */
+        private const val SOUND_BEFORE_SAMPLES = SAMPLE_RATE * 3L
     }
 }

@@ -23,4 +23,14 @@ class AudioRingTest {
         assertArrayEquals(shortArrayOf(10, 11), ring.since(10))
         assertEquals(0, ring.since(20).size)
     }
+
+    @Test
+    fun `returns a stretch, only where there is audio`() {
+        val ring = AudioRing(5)
+        ring.write(ShortArray(8) { it.toShort() }, 8)
+        assertArrayEquals(shortArrayOf(4, 5), ring.slice(4, 6))
+        assertArrayEquals(shortArrayOf(3, 4), ring.slice(0, 5)) // the rest is already forgotten
+        assertArrayEquals(shortArrayOf(6, 7), ring.slice(6, 20)) // the rest has not arrived yet
+        assertEquals(0, ring.slice(6, 2).size)
+    }
 }

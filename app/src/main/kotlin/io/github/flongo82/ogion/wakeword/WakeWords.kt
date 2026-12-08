@@ -12,20 +12,25 @@ enum class CallPath {
     CONTINUOUS,
 }
 
-/** A word recognized by Vosk, with its end in seconds from the start of its audio stream. */
-data class HeardWord(val text: String, val end: Double)
+/** A word recognized by Vosk, with start and end in seconds from the start of its audio stream. */
+data class HeardWord(val text: String, val start: Double, val end: Double)
 
-/** A call: the agent, the path and where the name ends (seconds, as in [HeardWord]). */
-data class WakeCall(val agent: Agent, val path: CallPath, val nameEnd: Double)
+/** A call: the agent, the path and where the name starts and ends (seconds, as in [HeardWord]). */
+data class WakeCall(val agent: Agent, val path: CallPath, val nameStart: Double, val nameEnd: Double)
 
 /**
  * The wake words, as the Italian Vosk model understands them.
  *
  * "Sazed" (sèi-zed) and "Bartimeus" (bar-ti-mè-us) are not in its vocabulary: we rebuild them
- * from words it knows that, read the Italian way, sound like the names. Next to the key
- * phrases the grammar has hundreds of decoy words: without them, Vosk slips the names into the
- * middle of any conversation. The phrases, decoys and rules were chosen by the word lab
- * (dev/word-lab), testing them on the recordings.
+ * from words it knows that, read the Italian way, sound like the names. Next to the key phrases
+ * the grammar has hundreds of decoy words: without them, Vosk slips the names into the middle of
+ * any conversation. The phrases, decoys and rules were chosen by the word lab (dev/word-lab),
+ * testing them on the recordings.
+ *
+ * For Sazed that is not enough: "sei" and "sai" are said all the time, and in a conversation or
+ * with the TV on the grammar heard "sei zed" or "said" a few times an hour. So after the grammar
+ * come the checks of [NameCheck]: the volume of the name, the silence before it and, for Sazed,
+ * the audio of the name listened to again by the full model, without grammar (see [confirmed]).
  */
 object WakeWords {
 
@@ -49,6 +54,27 @@ object WakeWords {
      * 0.5-1 s of silence, and in calls with a pause it arrives within 0.9 s of the name.
      */
     const val CONTINUOUS_AFTER_S = 1.3
+
+    /**
+     * How Vosk's full model, without grammar, transcribes the real names. For Sazed it hears
+     * "said", "size" or "sai zed"; when the grammar is wrong instead, it hears the phrase as it
+     * was ("sei zero sette", "lo stesso"). Bartimaeus does not need it: it has never given false
+     * alarms in the middle of speech, and the full model transcribes it in too many different
+     * ways.
+     */
+    private val confirmations: Map<Agent, Set<String>> = mapOf(Agent.SAZED to setOf("said", "size", "zed"))
+
+    /** The audio to listen to again: from a bit before the name starts to a bit after it ends. */
+    const val CONFIRM_BEFORE_S = 0.3
+    const val CONFIRM_AFTER_S = 0.2
+
+    fun needsConfirmation(agent: Agent): Boolean = agent in confirmations
+
+    /** Does the full model, which heard [transcript], confirm the call? Without a second check, yes. */
+    fun confirmed(agent: Agent, transcript: String): Boolean {
+        val accepted = confirmations[agent] ?: return true
+        return transcript.split(" ").any { it in accepted }
+    }
 
     /** The decoy word file in the assets: one per line, "#" for comments. */
     private const val DECOYS_ASSET = "wakeword/decoys.txt"
@@ -80,7 +106,7 @@ object WakeWords {
         val tokens = words.map { it.text }
         if (final) {
             phrases.firstOrNull { tokens.endsWith(it.words) }?.let {
-                return WakeCall(it.agent, CallPath.PAUSE, words.last().end)
+                return WakeCall(it.agent, CallPath.PAUSE, words[words.size - it.words.size].start, words.last().end)
             }
         }
         for (phrase in phrases) {
@@ -90,7 +116,7 @@ object WakeWords {
             val last = start + phrase.words.size - 1
             val end = words[last].end
             if (last == tokens.lastIndex && !final && now - end < CONTINUOUS_AFTER_S) return null
-            return WakeCall(phrase.agent, CallPath.CONTINUOUS, end)
+            return WakeCall(phrase.agent, CallPath.CONTINUOUS, words[start].start, end)
         }
         return null
     }

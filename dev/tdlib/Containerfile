@@ -1,0 +1,36 @@
+# Builds TDLib for Android: the official recipe (td/example/android/Dockerfile), reduced
+# to the phone's architecture (arm64-v8a) and to Android 10 and up, with a fixed version.
+# Used from dev/tdlib.sh, with rootless Podman.
+FROM docker.io/library/ubuntu:24.04 AS build
+LABEL ogion=tdlib
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+        ca-certificates default-jdk-headless g++ git gperf make perl php-cli unzip wget \
+    && rm -rf /var/lib/apt/lists/*
+
+# TDLib 1.8.71, commit of 2026-12-01.
+ARG TD_COMMIT=d18edaa2992e9caf2968d44b5fb8bec52ebd1e66
+WORKDIR /home
+RUN git init -q td && cd td \
+    && git fetch -q --depth 1 https://github.com/tdlib/td.git "$TD_COMMIT" \
+    && git checkout -q FETCH_HEAD
+
+WORKDIR /home/td/example/android
+ARG ANDROID_NDK_VERSION=23.2.8568313
+# Downloads the Android SDK and NDK and accepts the licenses, as the official recipe does.
+RUN ./fetch-sdk.sh SDK "$ANDROID_NDK_VERSION"
+
+ARG OPENSSL_VERSION=OpenSSL_1_1_1w
+# OpenSSL only for arm64-v8a: the official script builds all four.
+RUN grep -q 'for ABI in arm64-v8a armeabi-v7a x86_64 x86 ;' build-openssl.sh \
+    && sed -i 's/for ABI in arm64-v8a armeabi-v7a x86_64 x86 ;/for ABI in arm64-v8a ;/' build-openssl.sh \
+    && ./build-openssl.sh SDK "$ANDROID_NDK_VERSION" openssl "$OPENSSL_VERSION"
+
+# Java interface, static C++ library, minimum API 29 (Android 10), arm64-v8a only.
+RUN ./build-tdlib.sh SDK "$ANDROID_NDK_VERSION" openssl c++_static Java 29 arm64-v8a \
+    && rm -rf build-*
+
+FROM scratch
+LABEL ogion=tdlib
+COPY --from=build /home/td/example/android/tdlib/tdlib.zip /

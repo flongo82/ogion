@@ -2,6 +2,7 @@ package io.github.flongo82.ogion.wakeword
 
 import io.github.flongo82.ogion.agents.Agent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,22 +11,24 @@ class WakeWordsTest {
 
     /** Words one after another, 0.3 s each, starting from second 1. */
     private fun words(text: String): List<HeardWord> =
-        text.split(" ").filter { it.isNotEmpty() }.mapIndexed { i, w -> HeardWord(w, 1.0 + 0.3 * (i + 1)) }
+        text.split(" ").filter { it.isNotEmpty() }.mapIndexed { i, w -> HeardWord(w, 1.0 + 0.3 * i, 1.0 + 0.3 * (i + 1)) }
 
     private fun call(text: String, final: Boolean, now: Double = 10.0) = WakeWords.interpret(words(text), final, now)
 
     @Test
     fun `name and then silence is a call with a pause`() {
         for (phrase in WakeWords.phrases) {
-            assertEquals(phrase.text, WakeCall(phrase.agent, CallPath.PAUSE, 1.0 + 0.3 * phrase.words.size), call(phrase.text, final = true))
-            assertEquals(phrase.text, phrase.agent, call("ehi ${phrase.text}", final = true)?.agent)
+            assertEquals(phrase.text, WakeCall(phrase.agent, CallPath.PAUSE, 1.0, 1.0 + 0.3 * phrase.words.size), call(phrase.text, final = true))
+            val after = call("ehi ${phrase.text}", final = true)
+            assertEquals(phrase.text, phrase.agent, after?.agent)
+            assertEquals(phrase.text, 1.3, after!!.nameStart, 1e-9)
         }
     }
 
     @Test
     fun `name followed by other words is a continuous call`() {
         val sazed = call("sei zed ricordami il pane", final = false)
-        assertEquals(WakeCall(Agent.SAZED, CallPath.CONTINUOUS, 1.6), sazed)
+        assertEquals(WakeCall(Agent.SAZED, CallPath.CONTINUOUS, 1.0, 1.6), sazed)
         assertEquals(CallPath.CONTINUOUS, call("bartimeo s accendi la luce", final = true)?.path)
         assertEquals(Agent.BARTIMAEUS, call("bartimeo accendi", final = false)?.agent)
     }
@@ -67,6 +70,28 @@ class WakeWordsTest {
             assertNull(call("zed sei", final))
             assertNull(call("sei [unk] zed", final))
         }
+    }
+
+    @Test
+    fun `Sazed counts only if the full model hears it as said, size or zed`() {
+        assertTrue(WakeWords.needsConfirmation(Agent.SAZED))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "said"))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "size"))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "sai zed che mi"))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "said il libro"))
+        // The false alarms of 2026-12-07: the TV and a trap phrase.
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "stai utilizzando lo stesso"))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "sei"))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "sei zero sette"))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, ""))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "saidè"))
+    }
+
+    @Test
+    fun `Bartimaeus has no second check`() {
+        assertFalse(WakeWords.needsConfirmation(Agent.BARTIMAEUS))
+        assertTrue(WakeWords.confirmed(Agent.BARTIMAEUS, "baltimora us"))
+        assertTrue(WakeWords.confirmed(Agent.BARTIMAEUS, ""))
     }
 
     @Test

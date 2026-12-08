@@ -10,10 +10,16 @@ import org.vosk.Recognizer
 import java.io.File
 
 /**
- * A called agent: the path, the text in which Vosk recognized the name and the sample of
- * the audio (counted from when listening started) at which the name ends.
+ * A called agent: the path, the text in which Vosk recognized the name and the samples of
+ * the audio (counted from when listening started) at which the name starts and ends.
  */
-data class Detection(val agent: Agent, val path: CallPath, val heard: String, val nameEndSample: Long)
+data class Detection(
+    val agent: Agent,
+    val path: CallPath,
+    val heard: String,
+    val nameStartSample: Long,
+    val nameEndSample: Long,
+)
 
 /**
  * Recognizes the wake words with Vosk, limited to the grammar of [WakeWords] (key phrases plus
@@ -24,10 +30,15 @@ data class Detection(val agent: Agent, val path: CallPath, val heard: String, va
  * (while an agent replies or a recording is under way) it does not. So the detector knows which
  * point of listening each word corresponds to: Vosk's times count only the audio it has
  * received.
+ *
+ * With [transcribe] it also does the second check: it transcribes a piece of audio with the
+ * full model, without grammar (see [WakeWords.confirmed]).
  */
 class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
     private val model: Model
     private val recognizer: Recognizer
+    /** The same model without grammar: it transcribes any word, but only for the second check. */
+    private val transcriber: Recognizer
 
     /** Samples passed to Vosk, and listening samples not passed to Vosk. */
     private var fed = 0L
@@ -51,6 +62,19 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
             setWords(true)
             setPartialWords(true)
         }
+        transcriber = Recognizer(model, SAMPLE_RATE.toFloat())
+    }
+
+    /**
+     * Runs the full model once on one second of noise: the first transcription is much slower
+     * than the others, and it is better to pay for it at startup than at the first call.
+     * Returns how long it took, in milliseconds.
+     */
+    fun warmUp(): Long {
+        val started = System.nanoTime()
+        val random = java.util.Random(0)
+        transcribe(ShortArray(SAMPLE_RATE) { (random.nextGaussian() * 30).toInt().toShort() })
+        return (System.nanoTime() - started) / 1_000_000
     }
 
     /** Analyzes a chunk of audio. If it hears a call it returns it and starts over. */
@@ -67,7 +91,7 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
         val list = json.optJSONArray(if (final) "result" else "partial_result")
         val words = (0 until (list?.length() ?: 0)).map { i ->
             val word = list!!.getJSONObject(i)
-            HeardWord(word.getString("word"), word.getDouble("end"))
+            HeardWord(word.getString("word"), word.getDouble("start"), word.getDouble("end"))
         }
         if (words.isNotEmpty()) lastHeard = WakeWords.text(words)
         if (final) {
@@ -77,8 +101,16 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
 
         val call = WakeWords.interpret(words, final, fed.toDouble() / SAMPLE_RATE) ?: return null
         recognizer.reset()
+        val nameStart = (call.nameStart * SAMPLE_RATE).toLong() + skipped
         val nameEnd = (call.nameEnd * SAMPLE_RATE).toLong() + skipped
-        return Detection(call.agent, call.path, WakeWords.text(words), nameEnd)
+        return Detection(call.agent, call.path, WakeWords.text(words), nameStart, nameEnd)
+    }
+
+    /** Transcribes [samples] with the full model, without grammar: the words separated by spaces. */
+    fun transcribe(samples: ShortArray): String {
+        transcriber.reset()
+        transcriber.acceptWaveForm(samples, samples.size)
+        return JSONObject(transcriber.finalResult).optString("text")
     }
 
     /** Lets a chunk of audio go by without giving it to Vosk. */
@@ -88,6 +120,7 @@ class VoskDetector(modelDir: File, decoys: List<String>) : AutoCloseable {
     }
 
     override fun close() {
+        transcriber.close()
         recognizer.close()
         model.close()
     }

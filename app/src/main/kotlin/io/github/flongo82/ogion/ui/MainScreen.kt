@@ -24,6 +24,7 @@ import io.github.flongo82.ogion.OgionState.Status
 import io.github.flongo82.ogion.R
 import io.github.flongo82.ogion.agents.Agent
 import io.github.flongo82.ogion.recording.VoiceNotes
+import io.github.flongo82.ogion.telegram.Telegram
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -40,6 +41,9 @@ fun MainScreen(
     silenced: Boolean,
     notes: List<VoiceNotes.Note>,
     playing: File?,
+    telegram: Telegram.State,
+    sazed: Telegram.Sazed,
+    telegramError: String?,
     error: String?,
     micDenied: Boolean,
     batteryUnrestricted: Boolean,
@@ -50,6 +54,7 @@ fun MainScreen(
     onOpenSettings: () -> Unit,
     onPlay: (File) -> Unit,
     onDelete: (File) -> Unit,
+    onSend: (VoiceNotes.Note) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -69,7 +74,9 @@ fun MainScreen(
         }
         ListeningCard(status, heard, recordingFor, silenced, error, micDenied, onStart, onStop, onOpenSettings)
         if (!batteryUnrestricted) BatteryCard(onBattery)
-        NotesCard(notes, playing, onPlay, onDelete)
+        val canSend = telegram is Telegram.State.Ready && sazed is Telegram.Sazed.Verified
+        NotesCard(notes, playing, canSend, onPlay, onDelete, onSend)
+        TelegramCard(telegram, sazed, telegramError)
         CallsCard(calls)
         Text(
             stringResource(R.string.version, version),
@@ -149,7 +156,14 @@ private fun BatteryCard(onBattery: () -> Unit) {
 }
 
 @Composable
-private fun NotesCard(notes: List<VoiceNotes.Note>, playing: File?, onPlay: (File) -> Unit, onDelete: (File) -> Unit) {
+private fun NotesCard(
+    notes: List<VoiceNotes.Note>,
+    playing: File?,
+    canSend: Boolean,
+    onPlay: (File) -> Unit,
+    onDelete: (File) -> Unit,
+    onSend: (VoiceNotes.Note) -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(R.string.notes_title), style = MaterialTheme.typography.titleMedium)
@@ -170,12 +184,23 @@ private fun NotesCard(notes: List<VoiceNotes.Note>, playing: File?, onPlay: (Fil
                     )
                     Text(
                         stringResource(
-                            if (note.status == VoiceNotes.Status.WAITING) R.string.notes_waiting else R.string.notes_ready,
+                            when (note.status) {
+                                VoiceNotes.Status.WAITING -> R.string.notes_waiting
+                                VoiceNotes.Status.READY -> R.string.notes_ready
+                                VoiceNotes.Status.SENDING -> R.string.notes_sending
+                                VoiceNotes.Status.SENT -> R.string.notes_sent
+                                VoiceNotes.Status.FAILED -> R.string.notes_failed
+                            },
                         ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (note.status == VoiceNotes.Status.FAILED) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row {
+                        val sendable = note.status == VoiceNotes.Status.READY || note.status == VoiceNotes.Status.FAILED
+                        if (canSend && sendable && note.agent.connected) {
+                            TextButton(onClick = { onSend(note) }) { Text(stringResource(R.string.notes_send)) }
+                        }
                         TextButton(onClick = { onPlay(note.file) }) {
                             Text(stringResource(if (playing == note.file) R.string.notes_stop else R.string.notes_play))
                         }

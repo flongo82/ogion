@@ -8,7 +8,9 @@ You can call in two ways, and Ogion must tell which:
 - name and pause (sazed, bartimeus clips): the agent replies by voice, then you speak;
 - name and the message right away, in one go (phrases-* clips): Ogion plays a sound and records
   from right after the name.
-Traps and speech must not trigger it.
+Traps and speech must not trigger it, nor must background (record-background.sh: TV, radio,
+conversations) or alarms (the audio of the false alarms on the phone, from test-audio.sh calls):
+for these the lab counts the false alarms per hour.
 
 Modes of reading the Vosk results:
 - paths (the app's one): a final result that ends with the name is a pause; the name
@@ -39,10 +41,20 @@ What we learned (2026-12-07, on the first recordings):
 - neither the confidence of the words nor a pause before or after the name helps to recognize
   the phrases said in one go (after the name the pause lasts 0.06-0.33 s). When calling with the
   name and waiting for the reply, instead, the pause after the name is always there.
+
+Then, from the phone (2026-12-07, evening):
+- in a conversation among three or four people and in front of the TV the grammar heard
+  Sazed three to six times an hour: always with the pause, "said" or "sei zed", confidence 1.0;
+- the full model, hearing again only the audio around the name, transcribes the real name "said"
+  or "size" and the false alarms as they were ("lo stesso", "sei", "sei zero sette"). As a second
+  check it rejects all the known false alarms and loses one real call out of 17, with any
+  window between 0.3/0.2 and 1.2/0.5 seconds; the app uses the shortest, the fastest.
 """
 
+import array
 import glob
 import json
+import math
 import os
 import sys
 import wave
@@ -60,6 +72,20 @@ CHUNK_BYTES = 1600 * 2  # 100 ms of 16-bit samples, as in the app
 SAZED_SETS = [["said", "sei zed"], ["sei zed"], ["said"], ["said", "size", "sei zed"]]
 BART_SETS = [["bartimeo s", "bartimeo"], ["bartimeo s"], ["bartimeo"]]
 MODES = [("paths", True), ("paths-all", True), ("pause", True), ("partial", True)]  # (results, with decoys)
+# Minimum confidence of the words of the name, tried only on the app's configuration.
+MIN_CONFS = [0.7, 0.8, 0.9, 0.95]
+# Second check (WakeWords.kt): the audio around the name, heard again by the full model without
+# grammar, must contain one of these words. Windows (seconds before the start of the name,
+# after the end) tried on the app's configuration; the first one is the app's.
+CONFIRM = {"S": {"said", "size", "zed"}}
+CONFIRM_WINDOWS = [(0.3, 0.2), (0.5, 0.3), (0.8, 0.5), (1.2, 0.5)]
+# The other checks of NameCheck.kt, with the same voice measure as SpeechGate.kt: the name
+# must be voice for at least MIN_VOICE_FRACTION; Sazed with the pause counts even without
+# confirmation if there is silence before the name.
+MIN_VOICE_FRACTION = 0.2
+SILENCE_BEFORE_S = 0.5
+ATTACHED_MAX_S = 0.5
+NAME_MAX_S = 1.5
 # Key phrases that count only before a pause: "said" spoken in one go fires even while reading.
 # In paths-all mode they count in one go too.
 PAUSE_ONLY = {"said"}
@@ -69,10 +95,14 @@ CONTINUOUS_S = 1.3  # with no final result this long after the name, the speaker
 # and, in paths mode, the expected path.
 EXPECTED = {
     "sazed": "S", "phrases-sazed": "S", "bartimeus": "B", "phrases-bartimeus": "B",
-    "traps": None, "speech": None,
+    # Real calls from the phone (test-audio.sh calls), already sorted.
+    "phone-sazed": "S", "phone-phrases-sazed": "S", "phone-bartimeus": "B",
+    "traps": None, "speech": None, "background": None, "alarms": None,
 }
-CALLS = ("sazed", "bartimeus")  # the real calls: the name alone, then a pause
-PATH = {"sazed": "pause", "bartimeus": "pause", "phrases-sazed": "continuous", "phrases-bartimeus": "continuous"}
+NEGATIVE = [c for c, agent in EXPECTED.items() if agent is None]
+CALLS = ("sazed", "bartimeus", "phone-sazed", "phone-bartimeus")  # the name alone, then a pause
+PATH = {"sazed": "pause", "bartimeus": "pause", "phrases-sazed": "continuous", "phrases-bartimeus": "continuous",
+        "phone-sazed": "pause", "phone-bartimeus": "pause", "phone-phrases-sazed": "continuous"}
 
 _model = None
 _clips = None
@@ -104,14 +134,20 @@ def init():
 
 
 def find(tokens, mapping, at_end=False):
-    """(agent, index of the last word of the name) of the first key phrase found, or None."""
+    """(agent, indices of the first and of the last word of the name) of the first key phrase, or None."""
     for phrase, agent in mapping:
         words = phrase.split()
         starts = [len(tokens) - len(words)] if at_end else range(len(tokens) - len(words) + 1)
         for i in starts:
             if i >= 0 and tokens[i:i + len(words)] == words:
-                return agent, i + len(words) - 1
+                return agent, i, i + len(words) - 1
     return None
+
+
+def confident(words, first, last, min_conf):
+    """Is Vosk sure enough of the name? The final "s" of "bartimeo s" does not count."""
+    confs = [w.get("conf", 1.0) for w in words[first:last + 1] if w["word"] != "s"]
+    return not confs or min(confs) >= min_conf
 
 
 def detect(text, mapping, at_end=False):
@@ -119,29 +155,79 @@ def detect(text, mapping, at_end=False):
     return found[0] if found else None
 
 
-def path_of(result, final, now, mapping, pause_only):
-    """In the paths modes: (agent, path, end of the name) if the result calls someone."""
+def path_of(result, final, now, mapping, pause_only, min_conf=0.0):
+    """In the paths modes: (agent, path, end and start of the name) if the result calls someone."""
     words = result.get("result") or result.get("partial_result") or []
     tokens = [w["word"] for w in words]
-    if final and find(tokens, mapping, at_end=True):
-        agent, last = find(tokens, mapping, at_end=True)
-        return agent, "pause", words[last]["end"]
+    found = find(tokens, mapping, at_end=True) if final else None
+    if found:
+        agent, first, last = found
+        return (agent, "pause", words[last]["end"], words[first]["start"]) if confident(words, first, last, min_conf) else None
     continuous = [(phrase, agent) for phrase, agent in mapping if phrase not in pause_only]
     found = find(tokens, continuous)
     if not found:
         return None
-    agent, last = found
+    agent, first, last = found
+    if not confident(words, first, last, min_conf):
+        return None
     end = words[last]["end"]
     if last == len(tokens) - 1 and not final and now - end < CONTINUOUS_S:
         return None  # maybe they stopped: let's wait for the final result
-    return agent, "continuous", end
+    return agent, "continuous", end, words[first]["start"]
 
 
-def triggers(audio, mapping, results, with_decoys):
+def frame_levels(audio):
+    """The volume (RMS) of each 20 ms frame, like SpeechGate."""
+    samples = array.array("h")
+    samples.frombytes(audio)
+    return [math.sqrt(sum(x * x for x in samples[i:i + 320]) / 320) for i in range(0, len(samples) - 319, 320)]
+
+
+def voice_frames(levels, at):
+    """Which frames are voice, with the background noise of the 3 seconds before frame [at]."""
+    blocks = [sum(levels[i:i + 3]) / 3 for i in range(max(0, at - 150), at - 2, 3)]
+    threshold = max(2.5 * min(blocks), 150) if blocks else 150
+    return [level > threshold for level in levels]
+
+
+def accepted(audio, levels, agent, path, start, end, now, window):
+    """The app's checks after the grammar (NameCheck.kt). Without [window], no check."""
+    if not window:
+        return True
+    last = min(int(end * 50), len(levels))
+    first = min(max(int(start * 50), last - int(NAME_MAX_S * 50), 0), last)
+    voice = voice_frames(levels, first)
+    if sum(voice[first:last]) < MIN_VOICE_FRACTION * max(1, last - first):
+        return False
+    if agent not in CONFIRM:
+        return True
+    k, attached = first - 1, 0
+    while k >= 0 and attached < ATTACHED_MAX_S * 50 and voice[k]:
+        attached, k = attached + 1, k - 1
+    silent = 0
+    while k >= 0 and not voice[k]:
+        silent, k = silent + 1, k - 1
+    if path == "pause" and silent / 50 >= SILENCE_BEFORE_S:
+        return True
+    return confirmed(audio, agent, start, end, now, window)
+
+
+def confirmed(audio, agent, start, end, now, window):
+    """The app's second check: does the full model confirm the name?"""
+    before, after = window
+    start = max(start, end - NAME_MAX_S) - before
+    stop = min(end + after, now)  # the app only has the audio that arrived up to the moment of the call
+    rec = KaldiRecognizer(_model, RATE)
+    rec.AcceptWaveform(audio[max(0, int(start * RATE)) * 2:int(stop * RATE) * 2])
+    return any(w in CONFIRM[agent] for w in json.loads(rec.FinalResult())["text"].split())
+
+
+def triggers(audio, mapping, results, with_decoys, min_conf=0.0, window=None):
     """Triggers (second, agent, text, delay) on an audio, as the app would count them.
 
     The delay is the time between the end of the name and the trigger; None if the audio ends first.
     """
+    levels = frame_levels(audio) if window else None
     phrases = sorted({phrase for phrase, _ in mapping})
     decoys = [w for w in _decoys if w not in phrases] if with_decoys else []
     # ensure_ascii=False: Vosk does not decode \u sequences, and would drop the accented words.
@@ -159,11 +245,12 @@ def triggers(audio, mapping, results, with_decoys):
         text = result.get("text", result.get("partial", ""))
         now = (offset + CHUNK_BYTES) / 2 / RATE
         if results.startswith("paths"):
-            hit = path_of(result, final, now, mapping, PAUSE_ONLY if results == "paths" else set())
+            hit = path_of(result, final, now, mapping, PAUSE_ONLY if results == "paths" else set(), min_conf)
             if hit:
-                agent, path, end = hit
-                found.append((round(now, 1), agent, f"{text} [{path}]", round(now - end, 2), path))
-                rec.Reset()
+                agent, path, end, start = hit
+                if accepted(audio, levels, agent, path, start, end, now, window):
+                    found.append((round(now, 1), agent, f"{text} [{path}]", round(now - end, 2), path))
+                rec.Reset()  # like the app: Vosk starts over even if the check rejects the name
             continue
         agent = detect(text, mapping, at_end)
         if agent:
@@ -174,8 +261,8 @@ def triggers(audio, mapping, results, with_decoys):
     result = json.loads(rec.FinalResult())
     end_of_clip = len(audio) / 2 / RATE
     if results.startswith("paths"):
-        hit = path_of(result, True, end_of_clip, mapping, PAUSE_ONLY if results == "paths" else set())
-        if hit:
+        hit = path_of(result, True, end_of_clip, mapping, PAUSE_ONLY if results == "paths" else set(), min_conf)
+        if hit and accepted(audio, levels, hit[0], hit[1], hit[3], hit[2], end_of_clip, window):
             found.append((round(end_of_clip, 1), hit[0], f"{result['text']} [{hit[1]}]", None, hit[1]))
         return found
     agent = detect(result["text"], mapping, at_end)
@@ -185,14 +272,14 @@ def triggers(audio, mapping, results, with_decoys):
 
 
 def evaluate(job):
-    sazed, bart, (results, with_decoys) = job
+    sazed, bart, (results, with_decoys, min_conf, window) = job
     # Longer phrases first, as in WakeWords.kt.
     mapping = sorted([(p, "S") for p in sazed] + [(p, "B") for p in bart], key=lambda x: -len(x[0]))
     hits = {c: 0 for c in EXPECTED}
     wrong, false_alarms, missed, wrong_path = [], [], [], []
     delays = {"pause": [], "continuous": []}
     for category, name, audio in _clips:
-        found = triggers(audio, mapping, results, with_decoys)
+        found = triggers(audio, mapping, results, with_decoys, min_conf, window)
         expected = EXPECTED[category]
         if expected is None:
             hits[category] += len(found)
@@ -211,7 +298,7 @@ def evaluate(job):
             missed.append(f"{category}/{name}")
         wrong += [(category, name, t, a, txt) for t, a, txt, _, _ in found if a != expected]
     # The calls with the name alone count; in paths mode the phrases in one go too.
-    counted = CALLS + (("phrases-sazed", "phrases-bartimeus") if results.startswith("paths") else ())
+    counted = CALLS + (("phrases-sazed", "phrases-bartimeus", "phone-phrases-sazed") if results.startswith("paths") else ())
     calls = sum(hits[c] for c in counted)
     score = calls - 3 * (len(false_alarms) + len(wrong))  # a false alarm weighs more than a missed call
     return score, job, hits, wrong, false_alarms, missed, wrong_path, {k: sorted(v) for k, v in delays.items()}
@@ -230,21 +317,33 @@ def transcribe():
 def main():
     if "--transcribe" in sys.argv:
         return transcribe()
-    jobs = [(s, b, m) for m in MODES for s in SAZED_SETS for b in BART_SETS]
+    app = (SAZED_SETS[0], BART_SETS[0])
+    jobs = [app + (("paths", True, 0.0, CONFIRM_WINDOWS[0]),)]  # the app, first
+    jobs += [(s, b, (res, dec, 0.0, None)) for res, dec in MODES for s in SAZED_SETS for b in BART_SETS]
+    jobs += [app + (("paths", True, c, None),) for c in MIN_CONFS]
+    jobs += [app + (("paths", True, 0.0, w),) for w in CONFIRM_WINDOWS[1:]]
     with Pool(min(len(jobs), os.cpu_count()), initializer=init) as pool:
         results = pool.map(evaluate, jobs)
     clips = load_clips()
     counts = {c: sum(1 for cat, _, _ in clips if cat == c) for c in EXPECTED}
-    print(f"Clips: {counts}\n")
+    negative_hours = sum(len(audio) for cat, _, audio in clips if cat in NEGATIVE) / 2 / RATE / 3600
+    print(f"Clips: {counts}")
+    print(f"Speech that must not trigger anything: {negative_hours * 60:.1f} minutes\n")
     print("score = recognized calls - 3 x (false alarms + wrong agent). In paths mode the phrases")
     print("in one go count too, and only if the path is right.\n")
-    print("score  sazed  phrS    bart   phrB    wrong   traps  speech   mode       decoys phrases")
-    for score, (sazed, bart, (res, dec)), hits, wrong, false_alarms, *_ in sorted(results, key=lambda r: -r[0]):
+    print("false/hour = false alarms (and wrong agents) per hour of speech that must not trigger anything.\n")
+    print("check = seconds before and after the name heard again by the full model (- without second check).\n")
+    print("phoneS, phoneC, phoneB: real calls from the phone (Sazed with the pause, Sazed in one go, Bartimeus).\n")
+    print("score  sazed  phrS    bart   phrB    phoneS phoneC phoneB wrong   traps  speech   backgr   alarms   false/hour mode       decoys conf  check     phrases")
+    for score, (sazed, bart, (res, dec, conf, window)), hits, wrong, false_alarms, *_ in sorted(results, key=lambda r: -r[0]):
         c = lambda k: f"{hits[k]:2}/{counts[k]:<2}"
+        per_hour = (len(false_alarms) + len(wrong)) / negative_hours if negative_hours else 0
         print(f"{score:5}  {c('sazed')}  {c('phrases-sazed')}  {c('bartimeus')}  {c('phrases-bartimeus')}"
-              f"  {len(wrong):6}  {hits['traps']:5}  {hits['speech']:7}  {res:9}  {'yes' if dec else 'no':5}  {sazed} {bart}")
+              f"  {c('phone-sazed')}  {c('phone-phrases-sazed')}  {c('phone-bartimeus')}"
+              f"  {len(wrong):6}  {hits['traps']:5}  {hits['speech']:7}  {hits['background']:7}  {hits['alarms']:7}"
+              f"  {per_hour:9.0f}  {res:9}  {'yes' if dec else 'no':5}  {conf:4}  {'-' if not window else '%g/%g' % window:8}  {sazed} {bart}")
     _, job, _, wrong, false_alarms, missed, wrong_path, delays = results[0]
-    print(f"\nThe app's configuration ({job[0]} {job[1]}, mode {job[2][0]}, with decoys):")
+    print(f"\nThe app's configuration ({job[0]} {job[1]}, mode {job[2][0]}, with decoys, check {job[2][3]}):")
     for category, name, t, agent, text in false_alarms + wrong:
         print(f"  false alarm    {category}/{name} at {t}s -> {agent}: «{text}»")
     print(f"  missed         {', '.join(missed) or 'none'}")

@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import io.github.flongo82.ogion.listening.ListeningService
 import io.github.flongo82.ogion.recording.VoiceNotes
+import io.github.flongo82.ogion.telegram.Delivery
+import io.github.flongo82.ogion.telegram.Telegram
 import java.io.File
 import io.github.flongo82.ogion.ui.MainScreen
 import io.github.flongo82.ogion.ui.theme.OgionTheme
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         VoiceNotes.load(this)
+        Telegram.start(this)
         setContent {
             OgionTheme {
                 Scaffold { padding ->
@@ -56,6 +59,9 @@ class MainActivity : ComponentActivity() {
                     val recordingFor by OgionState.recordingFor.collectAsState()
                     val silenced by OgionState.silenced.collectAsState()
                     val notes by VoiceNotes.notes.collectAsState()
+                    val telegram by Telegram.state.collectAsState()
+                    val sazed by Telegram.sazed.collectAsState()
+                    val telegramError by Telegram.error.collectAsState()
                     MainScreen(
                         status = status,
                         heard = heard,
@@ -64,6 +70,9 @@ class MainActivity : ComponentActivity() {
                         silenced = silenced,
                         notes = notes,
                         playing = playing.value,
+                        telegram = telegram,
+                        sazed = sazed,
+                        telegramError = telegramError,
                         error = error,
                         micDenied = micDenied.value,
                         batteryUnrestricted = batteryUnrestricted.value,
@@ -74,6 +83,7 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = ::openAppSettings,
                         onPlay = ::togglePlay,
                         onDelete = { file -> stopPlaying(); VoiceNotes.delete(this, file) },
+                        onSend = { note -> Delivery.send(this, note) },
                         modifier = Modifier.padding(padding),
                     )
                 }

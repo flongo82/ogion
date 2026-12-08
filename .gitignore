@@ -30,3 +30,6 @@ captures/
 *.keystore
 secrets/
 .env
+
+# TDLib built for Android: created by dev/tdlib.sh
+app/tdlib/

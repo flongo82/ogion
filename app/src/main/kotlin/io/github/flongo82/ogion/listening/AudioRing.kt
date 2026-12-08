@@ -23,8 +23,12 @@ class AudioRing(private val capacity: Int) {
     }
 
     /** The samples from [from] (inclusive) to the current position; if [from] is too old, from the oldest. */
-    fun since(from: Long): ShortArray {
+    fun since(from: Long): ShortArray = slice(from, position)
+
+    /** The samples from [from] (inclusive) to [to] (exclusive) already arrived and still in memory. */
+    fun slice(from: Long, to: Long): ShortArray {
         val start = from.coerceIn(oldest, position)
-        return ShortArray((position - start).toInt()) { i -> buffer[((start + i) % capacity).toInt()] }
+        val end = to.coerceIn(start, position)
+        return ShortArray((end - start).toInt()) { i -> buffer[((start + i) % capacity).toInt()] }
     }
 }

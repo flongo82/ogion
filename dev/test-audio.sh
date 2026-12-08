@@ -7,12 +7,26 @@
 #   dev/test-audio.sh microphone        goes back to the microphone
 #   dev/test-audio.sh voice-notes DIR   copies the recorded voice notes into DIR
 #   dev/test-audio.sh diary             shows the test diary (newest lines at the bottom)
+#   dev/test-audio.sh calls             copies the audio of the calls into the word lab
+#                                       (recordings/phone), to understand the false alarms
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 PKG=io.github.flongo82.ogion
 
 case "${1:-}" in
-    "") sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 1 ;;
+    "") sed -n '2,12p' "${BASH_SOURCE[0]}"; exit 1 ;;
+    calls)
+        dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/word-lab/recordings/phone"
+        mkdir -p "$dir"
+        copied=0
+        for f in $(adb shell run-as "$PKG" ls files/calls 2>/dev/null | tr -d '\r' | grep '\.wav$' || true); do
+            [[ -f "$dir/$f" ]] && continue
+            adb exec-out run-as "$PKG" cat "files/calls/$f" > "$dir/$f.part" && mv "$dir/$f.part" "$dir/$f"
+            echo "$dir/$f"
+            copied=$((copied + 1))
+        done
+        echo "Copied $copied new calls into $dir"
+        exit 0 ;;
     diary)
         adb exec-out run-as "$PKG" sh -c 'cat files/diary.1.txt files/diary.txt 2>/dev/null'
         exit 0 ;;

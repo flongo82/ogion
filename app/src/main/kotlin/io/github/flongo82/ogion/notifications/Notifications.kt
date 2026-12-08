@@ -119,6 +119,16 @@ object Notifications {
         )
     }
 
+    /** A voice note Telegram did not accept: it can be sent again from the screen. */
+    fun showSendFailed(context: Context, note: VoiceNotes.Note, reason: String) = notify(
+        context, noteId(note.file),
+        builder(
+            context,
+            context.getString(R.string.send_failed_title, note.agent.displayName),
+            context.getString(R.string.send_failed_text, reason),
+        ),
+    )
+
     fun cancelNote(context: Context, file: File) {
         NotificationManagerCompat.from(context).cancel(noteId(file))
     }

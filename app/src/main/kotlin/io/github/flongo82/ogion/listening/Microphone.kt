@@ -42,7 +42,9 @@ class Microphone(private val onSilenced: (Boolean) -> Unit = {}) : AudioSource {
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minBytes, SAMPLE_RATE * 2), // at least half a second of margin
+            // At least 4 seconds of margin: the second check of a name stops reading for
+            // a few hundred milliseconds, and meanwhile the audio must be kept aside.
+            maxOf(minBytes, SAMPLE_RATE * 2 * 4),
         )
         check(record.state == AudioRecord.STATE_INITIALIZED) { "The microphone does not open" }
         record.registerAudioRecordingCallback(callbacks, silencing)

@@ -24,7 +24,11 @@
     <string name="notes_title">Ultimi vocali</string>
     <string name="notes_empty">Ancora nessuno. Di\' «Sazed» e poi il messaggio.</string>
     <string name="notes_waiting">si può annullare</string>
-    <string name="notes_ready">pronto (l\'invio arriva con la tappa 4)</string>
+    <string name="notes_ready">da inviare</string>
+    <string name="notes_sending">invio in corso…</string>
+    <string name="notes_sent">inviato</string>
+    <string name="notes_failed">non inviato</string>
+    <string name="notes_send">Invia</string>
     <string name="notes_play">Ascolta</string>
     <string name="notes_stop">Ferma</string>
     <string name="notes_delete">Cancella</string>
@@ -41,18 +45,21 @@
          Sazed is the Terris Keeper from the Mistborn novels: courteous, calm, he addresses
          you formally and keeps memories in his copperminds. Bartimaeus is the djinni of
          Uruk from Stroud's trilogy: five thousand years old, vain and sarcastic, he
-         addresses you informally. Until he is connected, he says so in his own way. -->
+         addresses you informally. Until he is connected, he says so in his own way.
+         Sazed's replies are short: after the call you wait for them to end before speaking,
+         and with the phone on "Do not disturb" the voice is not heard but Ogion waits for it
+         all the same. -->
     <string-array name="reply_sazed">
-        <item>Sono qui. Le mie menti di rame sono pronte.</item>
-        <item>Mi dica pure. Ciò che merita di essere ricordato, lo custodirò.</item>
-        <item>La ascolto. Forse ha qualcosa che vale la pena conservare?</item>
+        <item>Sono qui.</item>
+        <item>Mi dica.</item>
+        <item>La ascolto.</item>
     </string-array>
     <!-- Sazed, when the message is recorded: short sentences, in the future tense, because
          the voice note goes out only after the seconds to cancel. -->
     <string-array name="recorded_sazed">
         <item>Lo custodirò.</item>
         <item>Sarà ricordato.</item>
-        <item>Lo affido alle mie menti di rame.</item>
+        <item>Lo conserverò.</item>
         <item>Non andrà perduto.</item>
     </string-array>
     <!-- Sazed, when he heard no message after the call. -->
@@ -69,6 +76,41 @@
     <string name="note_title">Vocale per %1$s · %2$d:%3$02d</string>
     <string name="note_text">Tra poco sarà pronto per l\'invio. Se non va bene, annullalo.</string>
     <string name="note_cancel">Annulla</string>
+    <string name="send_failed_title">Vocale per %1$s non inviato</string>
+    <string name="send_failed_text">%1$s. Puoi rimandarlo da Ogion.</string>
+
+    <!-- Telegram: access to my account, to send the voice notes to the sazed bot. -->
+    <string name="telegram_title">Telegram</string>
+    <string name="telegram_keys_text">Per collegare il tuo account servono api_id e api_hash: li crei tu su my.telegram.org, alla voce «API development tools». Restano solo su questo telefono, cifrati.</string>
+    <string name="telegram_api_id">api_id</string>
+    <string name="telegram_api_hash">api_hash</string>
+    <string name="telegram_save_keys">Salva</string>
+    <string name="telegram_starting">Avvio…</string>
+    <string name="telegram_phone_text">Il numero del tuo account Telegram, col prefisso.</string>
+    <string name="telegram_phone">Numero di telefono</string>
+    <string name="telegram_send_code">Chiedi il codice</string>
+    <string name="telegram_code_text">Telegram ti ha mandato un codice %1$s.</string>
+    <string name="telegram_code">Codice</string>
+    <string name="telegram_password_text">L\'account ha la verifica in due passaggi: serve la password di Telegram.</string>
+    <string name="telegram_password_hint">Suggerimento: %1$s</string>
+    <string name="telegram_password">Password</string>
+    <string name="telegram_email_text">Telegram chiede un indirizzo email per l\'accesso.</string>
+    <string name="telegram_email">Email</string>
+    <string name="telegram_email_code_text">Telegram ti ha mandato un codice per email.</string>
+    <string name="telegram_login">Accedi</string>
+    <string name="telegram_next">Avanti</string>
+    <string name="telegram_change_keys">Cambia api_id e api_hash</string>
+    <string name="telegram_ready">Collegato come %1$s.</string>
+    <string name="telegram_ready_anonymous">Collegato.</string>
+    <string name="telegram_unsupported">Telegram chiede un passo che Ogion non sa fare: %1$s.</string>
+    <string name="telegram_closing">Chiusura…</string>
+    <string name="telegram_log_out">Esci da Telegram</string>
+    <string name="telegram_error">Errore: %1$s</string>
+    <string name="sazed_searching">Cerco il bot @%1$s…</string>
+    <string name="sazed_verified">I vocali vanno a @%1$s (ID %2$d).</string>
+    <string name="sazed_not_pinned">Trovato @%1$s, ID %2$d. L\'ID non è ancora fissato nel codice: finché non lo è, non parte niente.</string>
+    <string name="sazed_mismatch">Attenzione: @%1$s porta a ID %2$d, che non è il bot atteso. Non parte niente.</string>
+    <string name="sazed_not_found">Non trovo @%1$s: %2$s.</string>
     <string name="resume_title">Ogion non sta ascoltando</string>
     <string name="resume_text">Tocca per riprendere ad ascoltare.</string>
     <string name="error_title">Ogion ha smesso di ascoltare</string>

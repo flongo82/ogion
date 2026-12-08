@@ -23,10 +23,10 @@ android {
         applicationId = "io.github.flongo82.ogion"
         minSdk = 29 // Android 10: first with Opus encoding and OGG built in
         targetSdk = 36 // Android 16, the phone's version
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
 
-        // Only the phone's architecture: Vosk and JNA native libraries are heavy.
+        // Only the phone's architecture: Vosk, JNA and TDLib native libraries are heavy.
         ndk {
             abiFilters += "arm64-v8a"
         }
@@ -48,6 +48,14 @@ android {
         getByName("release") {
             isMinifyEnabled = false
             if (keystoreFile.exists()) signingConfig = signingConfigs.getByName("ogion")
+        }
+    }
+
+    // TDLib, built by dev/tdlib.sh (outside git): the native library and the Java classes.
+    sourceSets {
+        getByName("main") {
+            java.srcDir("tdlib/java")
+            jniLibs.srcDir("tdlib/libs")
         }
     }
 
