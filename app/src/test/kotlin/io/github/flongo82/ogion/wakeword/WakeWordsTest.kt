@@ -88,10 +88,28 @@ class WakeWordsTest {
     }
 
     @Test
-    fun `Bartimaeus has no second check`() {
-        assertFalse(WakeWords.needsConfirmation(Agent.BARTIMAEUS))
-        assertTrue(WakeWords.confirmed(Agent.BARTIMAEUS, "baltimora us"))
-        assertTrue(WakeWords.confirmed(Agent.BARTIMAEUS, ""))
+    fun `Sazed after a silence counts even if the full model only hears sei`() {
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "sei", silenceBefore = true))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "sei zero", silenceBefore = true))
+        assertTrue(WakeWords.confirmed(Agent.SAZED, "said", silenceBefore = true))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "", silenceBefore = true))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "inizia da zero", silenceBefore = true))
+        assertFalse(WakeWords.confirmed(Agent.SAZED, "sei", silenceBefore = false))
+    }
+
+    @Test
+    fun `Bartimaeus counts if the full model hears it as in the real calls`() {
+        assertTrue(WakeWords.needsConfirmation(Agent.BARTIMAEUS))
+        // The real calls of 2026-12-08.
+        for (heard in listOf("bartimeo", "bartimeo us", "basti news", "balti mans", "dal times", "martin", "mar tmnews", "basti meu", "marti myers")) {
+            assertTrue(heard, WakeWords.confirmed(Agent.BARTIMAEUS, heard))
+            assertTrue(heard, WakeWords.confirmed(Agent.BARTIMAEUS, heard, silenceBefore = true))
+        }
+        // The false alarms of 2026-12-08 and 2026-12-09.
+        for (heard in listOf("", "sinistra", "divertimento", "privati vostra", "cercando un particolare", "il festival artemis qua")) {
+            assertFalse(heard, WakeWords.confirmed(Agent.BARTIMAEUS, heard))
+            assertFalse(heard, WakeWords.confirmed(Agent.BARTIMAEUS, heard, silenceBefore = true))
+        }
     }
 
     @Test

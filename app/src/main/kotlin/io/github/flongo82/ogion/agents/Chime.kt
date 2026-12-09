@@ -19,7 +19,9 @@ class Chime : AutoCloseable {
         .build()
 
     @Volatile private var busyUntil = 0L
-    private var track: AudioTrack? = null
+
+    /** The sounds in progress, with the time they end: a new one waits for the last one to end. */
+    private val tracks = ArrayDeque<Pair<AudioTrack, Long>>()
 
     /** True while it plays and for a moment after, like [Voice.isBusy]. */
     val isBusy: Boolean get() = SystemClock.elapsedRealtime() < busyUntil
@@ -38,18 +40,29 @@ class Chime : AutoCloseable {
     /** I heard nothing: one low note. */
     fun nothing() = play(listOf(440.0), noteMs = 160)
 
+    /** The agent does not answer: two low falling notes. */
+    fun unanswered() = play(listOf(440.0, 349.2))
+
+    /**
+     * Plays [notes]. If a sound is still playing it does not interrupt it: the new one starts
+     * with the silence left until its end (it happens when the agent does not answer, right
+     * after the call sound).
+     */
     @Synchronized
     private fun play(notes: List<Double>, noteMs: Int = NOTE_MS) {
+        val now = SystemClock.elapsedRealtime()
+        while (tracks.isNotEmpty() && tracks.first().second <= now) tracks.removeFirst().first.release()
+        val waitSamples = ((tracks.lastOrNull()?.second ?: now) - now).toInt() * RATE / 1000
         val samplesPerNote = RATE * noteMs / 1000
-        val pcm = ShortArray(samplesPerNote * notes.size)
+        val pcm = ShortArray(waitSamples + samplesPerNote * notes.size)
         notes.forEachIndexed { n, frequency ->
             for (i in 0 until samplesPerNote) {
                 val fade = min(1.0, min(i, samplesPerNote - i) / (RATE * FADE_MS / 1000.0))
-                pcm[n * samplesPerNote + i] = (sin(2 * PI * frequency * i / RATE) * fade * VOLUME * Short.MAX_VALUE).toInt().toShort()
+                pcm[waitSamples + n * samplesPerNote + i] =
+                    (sin(2 * PI * frequency * i / RATE) * fade * VOLUME * Short.MAX_VALUE).toInt().toShort()
             }
         }
-        track?.release()
-        track = AudioTrack.Builder()
+        val track = AudioTrack.Builder()
             .setAudioAttributes(attributes)
             .setAudioFormat(
                 AudioFormat.Builder()
@@ -65,13 +78,15 @@ class Chime : AutoCloseable {
                 write(pcm, 0, pcm.size)
                 play()
             }
-        busyUntil = SystemClock.elapsedRealtime() + pcm.size * 1000L / RATE + ECHO_MS
+        val end = now + pcm.size * 1000L / RATE
+        tracks.addLast(track to end)
+        busyUntil = end + ECHO_MS
     }
 
     @Synchronized
     override fun close() {
-        track?.release()
-        track = null
+        tracks.forEach { it.first.release() }
+        tracks.clear()
     }
 
     private companion object {

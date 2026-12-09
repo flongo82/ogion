@@ -27,10 +27,11 @@ data class WakeCall(val agent: Agent, val path: CallPath, val nameStart: Double,
  * any conversation. The phrases, decoys and rules were chosen by the word lab (dev/word-lab),
  * testing them on the recordings.
  *
- * For Sazed that is not enough: "sei" and "sai" are said all the time, and in a conversation or
- * with the TV on the grammar heard "sei zed" or "said" a few times an hour. So after the grammar
- * come the checks of [NameCheck]: the volume of the name, the silence before it and, for Sazed,
- * the audio of the name listened to again by the full model, without grammar (see [confirmed]).
+ * The grammar alone is not enough: "sei" and "sai" are said all the time, and in a conversation
+ * or with the TV on it heard "sei zed" or "said" a few times an hour; on 2026-12-09, in one
+ * working day, it also heard five "bartimeo". So after the grammar come the checks of
+ * [NameCheck]: the volume of the name, the silence before it and the audio of the name listened
+ * to again by the full model, without grammar (see [confirmed]).
  */
 object WakeWords {
 
@@ -56,13 +57,27 @@ object WakeWords {
     const val CONTINUOUS_AFTER_S = 1.3
 
     /**
-     * How Vosk's full model, without grammar, transcribes the real names. For Sazed it hears
-     * "said", "size" or "sai zed"; when the grammar is wrong instead, it hears the phrase as it
-     * was ("sei zero sette", "lo stesso"). Bartimaeus does not need it: it has never given false
-     * alarms in the middle of speech, and the full model transcribes it in too many different
-     * ways.
+     * How Vosk's full model, without grammar, transcribes the real names; when the grammar is
+     * wrong instead, it hears the phrase as it was ("sei zero sette", "lo stesso", "sinistra",
+     * "divertimento"). For Sazed it hears "said", "size" or "sai zed". For Bartimaeus, in the
+     * real calls of 2026-12-08, "bartimeo" and an English tail: "basti news", "balti mans",
+     * "dal times", "marti myers". In the lab these words keep the 56 real calls from the phone
+     * and the 21 recorded on the computer, and reject the 6 false alarms of 2026-12-08 and
+     * 2026-12-09.
      */
-    private val confirmations: Map<Agent, Set<String>> = mapOf(Agent.SAZED to setOf("said", "size", "zed"))
+    private val confirmations: Map<Agent, Set<String>> = mapOf(
+        Agent.SAZED to setOf("said", "size", "zed"),
+        Agent.BARTIMAEUS to setOf(
+            "bartimeo", "news", "mews", "meu", "us", "mans", "times", "mouse", "tmnews", "martin", "marti", "myers",
+        ),
+    )
+
+    /**
+     * After a silence less is needed: from the phone the full model often hears the "Sazed" said
+     * with a pause as "sei" or "sei zero". Silence alone, however, is no longer enough: on
+     * 2026-12-09 it let through two random phrases ("città said", "inizio said").
+     */
+    private val afterSilence: Map<Agent, Set<String>> = mapOf(Agent.SAZED to confirmations.getValue(Agent.SAZED) + "sei")
 
     /** The audio to listen to again: from a bit before the name starts to a bit after it ends. */
     const val CONFIRM_BEFORE_S = 0.3
@@ -70,9 +85,12 @@ object WakeWords {
 
     fun needsConfirmation(agent: Agent): Boolean = agent in confirmations
 
-    /** Does the full model, which heard [transcript], confirm the call? Without a second check, yes. */
-    fun confirmed(agent: Agent, transcript: String): Boolean {
-        val accepted = confirmations[agent] ?: return true
+    /**
+     * Does the full model, which heard [transcript], confirm the call? Without a second
+     * check, yes. [silenceBefore]: the name was said with a pause, after a silence.
+     */
+    fun confirmed(agent: Agent, transcript: String, silenceBefore: Boolean = false): Boolean {
+        val accepted = (if (silenceBefore) afterSilence[agent] else null) ?: confirmations[agent] ?: return true
         return transcript.split(" ").any { it in accepted }
     }
 

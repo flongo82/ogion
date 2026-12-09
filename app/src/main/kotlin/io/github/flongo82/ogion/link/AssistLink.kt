@@ -65,16 +65,17 @@ class AssistLink(
                 },
             )
         } catch (e: Exception) {
-            (input as? Input.Audio)?.stream?.stopByAgent()
+            (input as? Input.Audio)?.stream?.fail()
             throw LinkFailure(Reason.UNREACHABLE, "Home Assistant unreachable: $e", e)
         }
+        var replied = false
         try {
-            return withTimeout(timeoutMs) { converse(connection, inbox, input, conversation) }
+            return withTimeout(timeoutMs) { converse(connection, inbox, input, conversation) }.also { replied = true }
         } catch (e: TimeoutCancellationException) {
             throw LinkFailure(Reason.TIMEOUT, "Home Assistant did not reply within ${timeoutMs / 1000} s", e)
         } finally {
             // If something breaks off, whoever is recording must stop: nobody is listening any more.
-            (input as? Input.Audio)?.stream?.stopByAgent()
+            (input as? Input.Audio)?.stream?.let { if (replied) it.stopByAgent() else it.fail() }
             connection.close()
             inbox.close()
         }

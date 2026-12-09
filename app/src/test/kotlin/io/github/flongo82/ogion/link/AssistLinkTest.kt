@@ -186,6 +186,7 @@ class AssistLinkTest {
         assertArrayEquals(byteArrayOf(7, 1, 0, 2, 0), ha.frames[0])
         assertArrayEquals(byteArrayOf(7, 0xFF.toByte(), 0xFF.toByte(), 0x34, 0x12), ha.frames[2])
         assertTrue("Ogion must stop recording", stream.stoppedByAgent)
+        assertFalse("the reply arrived", stream.failed)
         assertTrue(stream.closed)
         assertEquals("accendi la luce", reply.heard)
         assertEquals("Fatto, era solo una prova.", reply.text)
@@ -272,6 +273,7 @@ class AssistLinkTest {
         val failure = failure { AssistLink(config, ha).send(Input.Audio(stream), null) }
         assertEquals(LinkFailure.Reason.NOT_UNDERSTOOD, failure.reason)
         assertTrue(stream.stoppedByAgent)
+        assertTrue(stream.failed)
         assertTrue(ha.closed)
     }
 
@@ -282,6 +284,7 @@ class AssistLinkTest {
         val failure = failure { AssistLink(config, ha).send(Input.Audio(stream), null) }
         assertEquals(LinkFailure.Reason.UNREACHABLE, failure.reason)
         assertTrue(stream.stoppedByAgent)
+        assertTrue("no reply will arrive: no message-recorded sound", stream.failed)
     }
 
     @Test
@@ -301,6 +304,7 @@ class AssistLinkTest {
         val failure = failure { AssistLink(config, ha, timeoutMs = 300).send(Input.Audio(stream), null) }
         assertEquals(LinkFailure.Reason.TIMEOUT, failure.reason)
         assertTrue(stream.stoppedByAgent)
+        assertTrue(stream.failed)
         assertTrue(ha.closed)
     }
 }

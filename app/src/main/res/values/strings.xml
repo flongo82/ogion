@@ -80,8 +80,6 @@
         <item>I\'m listening.</item>
     </string-array>
     <!-- When the exchange with an agent fails: a short sentence, the details in the log. -->
-    <string name="link_unreachable">I can\'t connect.</string>
-    <string name="link_timeout">No reply, for now.</string>
     <string name="link_refused">The connection is not authorized.</string>
     <string name="link_not_understood">I didn\'t understand.</string>
     <string name="link_agent">Something went wrong.</string>

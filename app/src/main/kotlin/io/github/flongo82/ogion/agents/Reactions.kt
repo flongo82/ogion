@@ -19,16 +19,18 @@ object Reactions {
     /**
      * Vibrates and answers: with a pause the agent speaks; without a pause a sound is enough,
      * so as not to cover whoever is speaking. Bartimaeus, if it is not connected, always says
-     * aloud that it is not.
+     * aloud that it is not. With [patient] the spoken reply waits a moment before being
+     * heard: some voice was heard after the name, and if the message is already being said
+     * Ogion has time to silence the reply before it covers the message.
      */
-    fun onCalled(context: Context, detection: Detection, voice: Voice?, chime: Chime) {
+    fun onCalled(context: Context, detection: Detection, voice: Voice?, chime: Chime, patient: Boolean = false) {
         val agent = detection.agent
         OgionState.addCall(detection)
         vibrate(context, agent)
         if (agent.connected && detection.path == CallPath.CONTINUOUS) {
             chime.listening(agent)
         } else {
-            voice?.say(agent, pick(context, replies(agent)))
+            voice?.say(agent, pick(context, replies(agent)), lead = patient)
         }
         if (!agent.connected) {
             Notifications.showAlert(context, context.getString(R.string.alert_bartimaeus_not_connected), null)
@@ -57,21 +59,24 @@ object Reactions {
     fun onReply(context: Context, agent: Agent, reply: Reply, voice: Voice?, chime: Chime): Boolean {
         val text = reply.text?.trim().orEmpty()
         if (text.isEmpty()) return false
-        if (voice?.say(agent, text) == true) return true
+        if (voice?.say(agent, text, lead = true) == true) return true
         chime.recorded()
         return false
     }
 
-    /** The exchange with the agent failed: a short phrase; the details stay in the log. */
+    /**
+     * The exchange with the agent failed: a short phrase; the details stay in the log. If the
+     * agent cannot be reached or does not answer, a sound is enough: it also happens after a
+     * false alarm, and Ogion must not start talking on its own in the middle of a conversation.
+     */
     fun onFailure(context: Context, agent: Agent, reason: LinkFailure.Reason, voice: Voice?, chime: Chime) {
         val phrase = when (reason) {
-            LinkFailure.Reason.UNREACHABLE -> R.string.link_unreachable
-            LinkFailure.Reason.TIMEOUT -> R.string.link_timeout
+            LinkFailure.Reason.UNREACHABLE, LinkFailure.Reason.TIMEOUT -> return chime.unanswered()
             LinkFailure.Reason.REFUSED -> R.string.link_refused
             LinkFailure.Reason.NOT_UNDERSTOOD -> R.string.link_not_understood
             LinkFailure.Reason.AGENT -> R.string.link_agent
         }
-        if (voice?.say(agent, context.getString(phrase)) != true) chime.nothing()
+        if (voice?.say(agent, context.getString(phrase), lead = true) != true) chime.nothing()
     }
 
     /** The last phrase said for each list, so as not to repeat the same one twice in a row. */

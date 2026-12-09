@@ -30,6 +30,7 @@ import io.github.flongo82.ogion.telegram.Telegram
 import io.github.flongo82.ogion.wakeword.CallPath
 import io.github.flongo82.ogion.wakeword.Detection
 import io.github.flongo82.ogion.wakeword.NameCheck
+import io.github.flongo82.ogion.wakeword.NameEnd
 import io.github.flongo82.ogion.wakeword.VoskDetector
 import io.github.flongo82.ogion.wakeword.VoskModelInstaller
 import io.github.flongo82.ogion.wakeword.WakeWords
@@ -169,6 +170,11 @@ class ListeningService : Service() {
         var session: CallSession? = null
         /** The voice that goes to the agent during the session, if the agent listens while you speak. */
         var stream: AudioStream? = null
+        /**
+         * Pause call to an agent that listens while you speak: where the message would start if
+         * you were already speaking, until the agent's reply is heard; -1 if not.
+         */
+        var bargeFrom = -1L
         var lastCall = 0L
         val probe = if (debuggable) Probe(::note, getSystemService(PowerManager::class.java)) else null
         var readEnd = 0L
@@ -187,6 +193,19 @@ class ListeningService : Service() {
             if (current != null) {
                 detector.skip(count)
                 val live = stream
+                if (live != null && bargeFrom >= 0) {
+                    if (voice?.isPending != true) {
+                        bargeFrom = -1
+                    } else if (NameEnd.stillSpeaking(gate.classify(ring.since(bargeFrom)))) {
+                        // Already speaking after a comma: no reply, the voice goes to the agent from the end of the name.
+                        voice?.stop()
+                        session = liveSession(current.agent, CallPath.CONTINUOUS, gate, live, messageAudio(ring, bargeFrom))
+                        note("Continuous after a short pause: ${current.agent} does not reply aloud, already speaking " +
+                            "(voice from the end of the name, ${(ring.position - bargeFrom) * 1000 / SAMPLE_RATE} ms ago)")
+                        bargeFrom = -1
+                        continue
+                    }
+                }
                 var outcome = current.accept(buffer, count, busy)
                 if (live != null && current.heardSpeech) {
                     phraseEnd.set(SystemClock.elapsedRealtime() - current.trailingSilenceMs)
@@ -196,11 +215,16 @@ class ListeningService : Service() {
                 when (outcome) {
                     CallSession.Outcome.Going -> continue
                     is CallSession.Outcome.Recorded -> {
-                        Reactions.onRecorded(this, current.agent, voice, chime)
+                        // The reply can arrive within a few milliseconds: first the output wakes up, then the sound.
+                        // If the exchange failed, no sound: the error one comes from the exchange.
+                        if (live?.failed != true) {
+                            if (live != null) voice?.prepare()
+                            Reactions.onRecorded(this, current.agent, voice, chime)
+                        }
                         if (live != null) {
                             live.close()
-                            note("Voice for ${current.agent}: ${outcome.pcm.size * 1000L / SAMPLE_RATE} ms" +
-                                if (live.stoppedByAgent) ", end of the phrase heard by the agent" else "")
+                            note("Voice for ${current.agent}: ${outcome.pcm.size * 1000L / SAMPLE_RATE} ms, " +
+                                "speech ${current.speechMs} ms" + endedBy(live) + sentClip(current))
                         } else {
                             save(current.agent, outcome.pcm, gate)
                         }
@@ -212,10 +236,11 @@ class ListeningService : Service() {
                         }
                         // Little voice, but a "sì" is short: the agent decides, it has already received it.
                         current.heardSpeech -> {
+                            if (!live.failed) voice?.prepare()
                             live.close()
-                            note("Little voice for ${current.agent}: the agent decides" +
-                                if (live.stoppedByAgent) " (end of the phrase heard by the agent)" else "")
-                            Reactions.onRecorded(this, current.agent, voice, chime)
+                            note("Little voice for ${current.agent} (speech ${current.speechMs} ms): the agent decides" +
+                                endedBy(live) + sentClip(current))
+                            if (!live.failed) Reactions.onRecorded(this, current.agent, voice, chime)
                         }
                         // The agent stopped listening before anyone spoke: its error comes from the exchange.
                         live.stoppedByAgent -> note("${current.agent} stopped listening before anyone spoke")
@@ -229,6 +254,7 @@ class ListeningService : Service() {
                 }
                 session = null
                 stream = null
+                bargeFrom = -1
                 OgionState.setRecordingFor(null)
                 continue
             }
@@ -236,14 +262,10 @@ class ListeningService : Service() {
             val waiting = followUp.getAndSet(null)
             val waitingLink = waiting?.let(Links::forAgent)
             if (waiting != null && waitingLink != null) {
-                val live = AudioStream()
+                val live = AudioStream(::prepareVoice)
                 stream = live
                 phraseEnd.set(0)
-                session = CallSession(
-                    waiting, CallPath.PAUSE, gate,
-                    waitSpeechMs = FOLLOW_UP_WAIT_MS, maxMs = LIVE_MAX_MS, onAudio = live::write,
-                    endSilenceMs = LIVE_END_SILENCE_MS,
-                )
+                session = liveSession(waiting, CallPath.PAUSE, gate, live, waitSpeechMs = FOLLOW_UP_WAIT_MS)
                 startExchange(waiting, waitingLink, Input.Audio(live))
                 OgionState.setRecordingFor(waiting)
                 note("Mic reopened for $waiting")
@@ -276,7 +298,7 @@ class ListeningService : Service() {
             val sinceName = (ring.position - detection.nameEndSample) * 1000 / SAMPLE_RATE
             val sound = soundAround(detection, ring, gate)
             val loud = sound.voiceFraction >= NameCheck.MIN_VOICE_FRACTION
-            val check = if (loud && NameCheck.needsTranscript(detection.agent, detection.path, sound)) {
+            val check = if (loud && NameCheck.needsTranscript(detection.agent)) {
                 transcribe(detector, detection, ring)
             } else {
                 null
@@ -294,29 +316,45 @@ class ListeningService : Service() {
                 continue
             }
             lastCall = now
-            note("Call: $details")
-            Reactions.onCalled(this, detection, voice, chime)
-            if (detection.agent.connected) {
-                val initial = if (detection.path == CallPath.CONTINUOUS) {
-                    ring.since(detection.nameEndSample - NAME_MARGIN_SAMPLES)
-                } else {
-                    ShortArray(0)
+            val link = if (detection.agent.connected) Links.forAgent(detection.agent)?.takeIf { Kind.AUDIO in it.accepts } else null
+            // Only the message goes to the agent that listens while you speak: no name tail.
+            val messageStart = if (link != null) messageStart(detection, ring, gate) else detection.nameEndSample - NAME_MARGIN_SAMPLES
+            val afterName = if (link != null) gate.classify(ring.since(messageStart)) else BooleanArray(0)
+            val voiceAfterName = afterName.count { it } * SpeechGate.FRAME_MS
+            // Vosk sometimes closes the phrase on the name even if you keep speaking: then it is continuous.
+            val call = if (link != null && detection.path == CallPath.PAUSE && NameEnd.stillSpeaking(afterName)) {
+                detection.copy(path = CallPath.CONTINUOUS)
+            } else {
+                detection
+            }
+            // A little voice after the name, but not enough to tell: "Dimmi." (tell me) waits, and if you are
+            // already speaking Ogion is in time to silence it (see bargeFrom).
+            val patient = call.path == CallPath.PAUSE && voiceAfterName > 0
+            note("Call: $details" +
+                (if (link != null) ", message from ${(messageStart - detection.nameEndSample) * 1000 / SAMPLE_RATE} ms " +
+                    "from the end of the name, voice after the name $voiceAfterName ms" else "") +
+                (if (call.path != detection.path) ", already speaking: continuous" else "") +
+                if (patient) ", spoken reply on hold" else "")
+            Reactions.onCalled(this, call, voice, chime, patient)
+            if (call.agent.connected) {
+                val initial = when {
+                    call.path != CallPath.CONTINUOUS -> ShortArray(0)
+                    link != null -> messageAudio(ring, messageStart)
+                    else -> ring.since(messageStart)
                 }
-                val link = Links.forAgent(detection.agent)
-                if (link != null && Kind.AUDIO in link.accepts) {
+                if (link != null) {
                     // The voice goes to the agent while you speak: the pipeline starts at once, to lose no time later.
-                    val live = AudioStream()
+                    val live = AudioStream(::prepareVoice)
                     stream = live
                     phraseEnd.set(0)
-                    session = CallSession(
-                        detection.agent, detection.path, gate, initial,
-                        maxMs = LIVE_MAX_MS, onAudio = live::write, endSilenceMs = LIVE_END_SILENCE_MS,
-                    )
-                    startExchange(detection.agent, link, Input.Audio(live))
+                    session = liveSession(call.agent, call.path, gate, live, initial)
+                    // Until the reply is heard, it can still turn out that you were already speaking.
+                    bargeFrom = if (call.path == CallPath.PAUSE) messageStart else -1
+                    startExchange(call.agent, link, Input.Audio(live))
                 } else {
-                    session = CallSession(detection.agent, detection.path, gate, initial)
+                    session = CallSession(call.agent, call.path, gate, initial)
                 }
-                OgionState.setRecordingFor(detection.agent)
+                OgionState.setRecordingFor(call.agent)
             }
         }
     }
@@ -463,6 +501,58 @@ class ListeningService : Service() {
         )
     }
 
+    /**
+     * A session for an agent that listens while you speak: every chunk goes straight to [live], the
+     * phrase closes after a short silence and, if you start speaking as soon as the agent falls
+     * silent, the first word is not lost while waiting for the echo.
+     */
+    private fun liveSession(
+        agent: Agent, path: CallPath, gate: SpeechGate, live: AudioStream,
+        initial: ShortArray = ShortArray(0), waitSpeechMs: Long = CallSession.WAIT_SPEECH_MS,
+    ) = CallSession(
+        agent, path, gate, initial,
+        waitSpeechMs = waitSpeechMs, maxMs = LIVE_MAX_MS, onAudio = live::write,
+        endSilenceMs = LIVE_END_SILENCE_MS, earlyStartMs = LIVE_EARLY_START_MS,
+    )
+
+    /** Development build only: saves the audio sent to the agent and says where, for the diary. */
+    private fun sentClip(session: CallSession): String {
+        val clips = clips ?: return ""
+        val pcm = session.recorded()
+        if (pcm.isEmpty()) return ""
+        val file = clips.fileForAgent(session.agent)
+        saver.execute {
+            runCatching { clips.save(file, pcm) }.onFailure { Log.w(TAG, "Audio sent to the agent not saved", it) }
+        }
+        return ", sent audio in calls/${file.name}"
+    }
+
+    /** The agent heard the end of the phrase: the audio output wakes up for its reply. */
+    private fun prepareVoice() {
+        voice?.prepare()
+    }
+
+    /**
+     * The audio of the message for an agent that listens while you speak, from [from], preceded by a
+     * little digital silence: if the audio starts abruptly on the voice, Whisper loses the first
+     * syllable ("annulla" became "nulla"). Zeros and not the audio from before, which is the name
+     * tail. The onset rises over [LIVE_FADE_IN_SAMPLES]: a sharp step from the zeros to the voice
+     * sounds like a consonant (with zeros alone, "annulla" became "da nulla").
+     */
+    private fun messageAudio(ring: AudioRing, from: Long): ShortArray {
+        val message = ring.since(from)
+        val fade = minOf(LIVE_FADE_IN_SAMPLES, message.size)
+        for (i in 0 until fade) message[i] = (message[i] * i / fade).toShort()
+        return ShortArray(LIVE_LEAD_ZEROS_SAMPLES) + message
+    }
+
+    /** The listening sample where the message starts, after the final "s" of the name (see [NameEnd]). */
+    private fun messageStart(detection: Detection, ring: AudioRing, gate: SpeechGate): Long {
+        val from = maxOf(ring.oldest, detection.nameEndSample - NameEnd.SEARCH_BEFORE_SAMPLES)
+        val audio = ring.since(from)
+        return from + NameEnd.messageStart(audio, (detection.nameEndSample - from).toInt(), gate.floor)
+    }
+
     /** Has the full model listen again to the audio around the name (see [WakeWords.confirmed]). */
     private fun transcribe(detector: VoskDetector, detection: Detection, ring: AudioRing): Check {
         val maxName = (NameCheck.NAME_MAX_S * SAMPLE_RATE).toLong()
@@ -472,6 +562,13 @@ class ListeningService : Service() {
         val started = SystemClock.elapsedRealtime()
         val transcript = detector.transcribe(ring.slice(start, end))
         return Check(transcript, SystemClock.elapsedRealtime() - started)
+    }
+
+    /** For the diary: who closed the audio sent to the agent, if it was not Ogion. */
+    private fun endedBy(live: AudioStream): String = when {
+        live.failed -> ", exchange failed"
+        live.stoppedByAgent -> ", end of the phrase heard by the agent"
+        else -> ""
     }
 
     /** Saves, without stopping listening, the audio from a few seconds before the name ended to now. */
@@ -548,7 +645,9 @@ class ListeningService : Service() {
         private const val PROBE_CHUNKS = 50
         /**
          * When continuous, the voice note starts a moment before the end of the name according to
-         * Vosk: better a fragment of "zed" than the start of the first word cut off.
+         * Vosk: better a fragment of "zed" than the start of the first word cut off. For an agent
+         * that listens while you speak, instead, the message starts after the real end of the name
+         * (see [NameEnd]).
          */
         private const val NAME_MARGIN_SAMPLES = SAMPLE_RATE * 80 / 1000
         /** How much audio before the name to look at for silence: more than what [NameCheck] needs. */
@@ -562,6 +661,15 @@ class ListeningService : Service() {
          * when it fails to.
          */
         private const val LIVE_END_SILENCE_MS = 1_000
+        /**
+         * How much audio to keep from the last moments in which the agent counts as busy: after its
+         * voice Ogion ignores the microphone because of the echo (400 ms), and whoever replied
+         * right away lost the first word ("che ore sono?" (what time is it?) arrived as "sono").
+         */
+        private const val LIVE_EARLY_START_MS = 400
+        /** The digital silence before the message said right after the name (see [messageAudio]). */
+        private const val LIVE_LEAD_ZEROS_SAMPLES = SAMPLE_RATE * 250 / 1000
+        private const val LIVE_FADE_IN_SAMPLES = SAMPLE_RATE * 20 / 1000
         /** After a question from the agent, how long to wait for a reply to begin. */
         private const val FOLLOW_UP_WAIT_MS = 10_000L
     }

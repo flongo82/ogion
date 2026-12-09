@@ -58,16 +58,21 @@ class NameCheckTest {
     }
 
     @Test
-    fun `Sazed with a pause after a silence is enough, without the full model`() {
+    fun `Sazed with a pause after a silence only needs the full model to hear sei`() {
         val call = sound(silence(0.8) + "|..vvv.vv..|")
-        assertFalse(NameCheck.needsTranscript(Agent.SAZED, CallPath.PAUSE, call))
-        assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, null))
+        assertTrue(NameCheck.needsTranscript(Agent.SAZED))
+        assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, "sei zero"))
+        assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, "said"))
+        // On 2026-12-09 silence alone let "città said" and "inizio said" through.
+        assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, ""))
+        assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, "inizia da zero"))
+        assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, call, null))
     }
 
     @Test
     fun `Sazed with a pause in the middle of speech needs the full model's confirmation`() {
         val tv = sound(speech(3.0) + "|vvvvvvvv|")
-        assertTrue(NameCheck.needsTranscript(Agent.SAZED, CallPath.PAUSE, tv))
+        assertTrue(NameCheck.needsTranscript(Agent.SAZED))
         assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, tv, "sei"))
         assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, tv, "stai utilizzando lo stesso"))
         assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.SAZED, CallPath.PAUSE, tv, "said"))
@@ -77,18 +82,24 @@ class NameCheckTest {
     fun `Sazed continuous always needs the full model's confirmation`() {
         // The trap phrase "sei zero sette quattro", said after a silence.
         val trap = sound(silence(1.2) + "|vvvvvvvv|")
-        assertTrue(NameCheck.needsTranscript(Agent.SAZED, CallPath.CONTINUOUS, trap))
+        assertTrue(NameCheck.needsTranscript(Agent.SAZED))
         assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.CONTINUOUS, trap, "sei zero sette"))
         assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.SAZED, CallPath.CONTINUOUS, trap, null))
         assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.SAZED, CallPath.CONTINUOUS, trap, "sai zed che mi"))
     }
 
     @Test
-    fun `for Bartimaeus being voice is enough`() {
-        val loud = sound(speech(2.0) + "|vvvvvvvv|")
-        for (path in CallPath.entries) {
-            assertFalse(NameCheck.needsTranscript(Agent.BARTIMAEUS, path, loud))
-            assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.BARTIMAEUS, path, loud, null))
+    fun `Bartimaeus always needs the full model's confirmation, even after a silence`() {
+        val talk = sound(speech(2.0) + "|vvvvvvvv|")
+        val call = sound(silence(1.0) + "|vvvvvvvv|")
+        assertTrue(NameCheck.needsTranscript(Agent.BARTIMAEUS))
+        for (path in CallPath.entries) for (heard in listOf(talk, call)) {
+            assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.BARTIMAEUS, path, heard, "bartimeo us"))
+            assertEquals(Verdict.Accepted, NameCheck.verdict(Agent.BARTIMAEUS, path, heard, "basti news"))
+            // The false alarms of 2026-12-09.
+            assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.BARTIMAEUS, path, heard, "divertimento"))
+            assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.BARTIMAEUS, path, heard, "sei"))
+            assertEquals(Verdict.NotConfirmed, NameCheck.verdict(Agent.BARTIMAEUS, path, heard, null))
         }
     }
 }

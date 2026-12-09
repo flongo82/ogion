@@ -8,18 +8,18 @@ import io.github.flongo82.ogion.agents.Agent
  *
  * - **the name must be voice**, for all agents: at night Vosk heard names even in almost silent
  *   audio, too faint to be speech;
- * - **Sazed without a pause** counts only if the full model, without grammar, listening again to
- *   the name hears it as "said", "size" or "zed" ([WakeWords.confirmed]);
- * - **Sazed with a pause** counts if the full model confirms it, or if there was silence before
- *   the name: whoever calls an agent is usually silent first, while the TV false alarms fell in
- *   the middle of speech. From the phone, the full model often hears the "Sazed" said with a
- *   pause as "sei" or "sei zero": on its own it would reject them.
+ * - **the full model**, without grammar, listening again to the name must hear it the way it
+ *   hears it in real calls ([WakeWords.confirmed]), for both agents;
+ * - **with a pause, after a silence**, it needs less: whoever calls an agent is usually silent
+ *   first, while the false alarms fell in the middle of speech. From the phone, the full model
+ *   often hears the "Sazed" said with a pause as "sei" or "sei zero". Until 2026-12-09 the
+ *   silence alone was enough, and two random phrases ended up on Telegram.
  */
 object NameCheck {
     /** How much of the name (in 20 ms frames) must be voice. */
     const val MIN_VOICE_FRACTION = 0.2
 
-    /** The silence before the name that is enough to believe a Sazed with a pause. */
+    /** The silence before the name after which, with a pause, less is needed from the full model. */
     const val SILENCE_BEFORE_S = 0.5
 
     /** Vosk starts the name a little late: this much voice attached to the name is still the name. */
@@ -71,15 +71,17 @@ object NameCheck {
             }
     }
 
-    /** Does the full model need asking? Not for agents without a second check, nor if the silence is enough. */
-    fun needsTranscript(agent: Agent, path: CallPath, sound: Sound): Boolean =
-        WakeWords.needsConfirmation(agent) && !(path == CallPath.PAUSE && sound.silenceBefore >= SILENCE_BEFORE_S)
+    /** Does the full model need asking? Not for agents without a second check. */
+    fun needsTranscript(agent: Agent): Boolean = WakeWords.needsConfirmation(agent)
 
     /** The verdict. [transcript] is the full model's, if [needsTranscript] asked for it. */
-    fun verdict(agent: Agent, path: CallPath, sound: Sound, transcript: String?): Verdict = when {
-        sound.voiceFraction < MIN_VOICE_FRACTION -> Verdict.TooWeak
-        !needsTranscript(agent, path, sound) -> Verdict.Accepted
-        transcript != null && WakeWords.confirmed(agent, transcript) -> Verdict.Accepted
-        else -> Verdict.NotConfirmed
+    fun verdict(agent: Agent, path: CallPath, sound: Sound, transcript: String?): Verdict {
+        val afterSilence = path == CallPath.PAUSE && sound.silenceBefore >= SILENCE_BEFORE_S
+        return when {
+            sound.voiceFraction < MIN_VOICE_FRACTION -> Verdict.TooWeak
+            !needsTranscript(agent) -> Verdict.Accepted
+            transcript != null && WakeWords.confirmed(agent, transcript, afterSilence) -> Verdict.Accepted
+            else -> Verdict.NotConfirmed
+        }
     }
 }

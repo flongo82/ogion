@@ -82,11 +82,15 @@ MIN_CONFS = [0.7, 0.8, 0.9, 0.95]
 # Second check (WakeWords.kt): the audio around the name, heard again by the full model without
 # grammar, must contain one of these words. Windows (seconds before the start of the name,
 # after the end) tried on the app's configuration; the first one is the app's.
-CONFIRM = {"S": {"said", "size", "zed"}}
+CONFIRM = {"S": {"said", "size", "zed"},
+           "B": {"bartimeo", "news", "mews", "meu", "us", "mans", "times", "mouse", "tmnews", "martin",
+                 "marti", "myers"}}
+# With the pause, after a silence, less is enough (NameCheck.kt): for Sazed also "sei".
+CONFIRM_AFTER_SILENCE = {"S": CONFIRM["S"] | {"sei"}}
 CONFIRM_WINDOWS = [(0.3, 0.2), (0.5, 0.3), (0.8, 0.5), (1.2, 0.5)]
 # The other checks of NameCheck.kt, with the same voice measure as SpeechGate.kt: the name
-# must be voice for at least MIN_VOICE_FRACTION; Sazed with the pause counts even without
-# confirmation if there is silence before the name.
+# must be voice for at least MIN_VOICE_FRACTION; with the pause, if there is silence before the
+# name, the confirmation uses CONFIRM_AFTER_SILENCE.
 MIN_VOICE_FRACTION = 0.2
 SILENCE_BEFORE_S = 0.5
 ATTACHED_MAX_S = 0.5
@@ -237,19 +241,19 @@ def accepted(audio, levels, agent, path, start, end, now, window):
     silent = 0
     while k >= 0 and not voice[k]:
         silent, k = silent + 1, k - 1
-    if path == "pause" and silent / 50 >= SILENCE_BEFORE_S:
-        return True
-    return confirmed(audio, agent, start, end, now, window)
+    after_silence = path == "pause" and silent / 50 >= SILENCE_BEFORE_S
+    return confirmed(audio, agent, start, end, now, window, after_silence)
 
 
-def confirmed(audio, agent, start, end, now, window):
+def confirmed(audio, agent, start, end, now, window, after_silence=False):
     """The app's second check: does the full model confirm the name?"""
     before, after = window
     start = max(start, end - NAME_MAX_S) - before
     stop = min(end + after, now)  # the app only has the audio that arrived up to the moment of the call
     rec = KaldiRecognizer(_model, RATE)
     rec.AcceptWaveform(audio[max(0, int(start * RATE)) * 2:int(stop * RATE) * 2])
-    return any(w in CONFIRM[agent] for w in json.loads(rec.FinalResult())["text"].split())
+    accepted = CONFIRM_AFTER_SILENCE.get(agent, CONFIRM[agent]) if after_silence else CONFIRM[agent]
+    return any(w in accepted for w in json.loads(rec.FinalResult())["text"].split())
 
 
 def triggers(audio, mapping, results, with_decoys, min_conf=0.0, window=None, doze=None, stats=None):

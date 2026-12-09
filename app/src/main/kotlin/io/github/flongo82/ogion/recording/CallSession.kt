@@ -15,6 +15,9 @@ import io.github.flongo82.ogion.wakeword.CallPath
  * With [onAudio] every recorded chunk also goes elsewhere right away, for example to an agent
  * that listens while one speaks; if it is the agent that notices the phrase has ended,
  * [finish] closes earlier.
+ * With [earlyStartMs] it also keeps the audio of the last moments when the agent still
+ * counted as busy (the wait for the echo after its voice): whoever starts speaking as soon as
+ * the agent falls silent does not lose the first word.
  *
  * It touches neither microphone nor speaker: it receives the audio and tells how it ended.
  */
@@ -27,6 +30,7 @@ class CallSession(
     private val maxMs: Int = MAX_MS,
     private val onAudio: ((ShortArray, Int) -> Unit)? = null,
     private val endSilenceMs: Int = END_SILENCE_MS,
+    private val earlyStartMs: Int = 0,
 ) {
     sealed interface Outcome {
         /** Still going. */
@@ -44,6 +48,8 @@ class CallSession(
     private var state = if (path == CallPath.PAUSE) State.REPLYING else State.RECORDING
     private val recording = PcmBuffer()
     private val preRoll = PcmBuffer()
+    private val earlySamples = SAMPLE_RATE * earlyStartMs / 1000
+    private val preRollSamples = PRE_ROLL_SAMPLES + earlySamples
     private var waitedSamples = 0L
     private var silentFrames = 0
     private var speechFrames = 0
@@ -62,14 +68,20 @@ class CallSession(
     fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean): Outcome {
         when (state) {
             State.REPLYING -> {
-                if (feedbackBusy) return Outcome.Going
+                if (feedbackBusy) {
+                    if (earlySamples > 0) {
+                        preRoll.append(samples, count)
+                        preRoll.keepLast(earlySamples)
+                    }
+                    return Outcome.Going
+                }
                 state = State.WAITING
                 return accept(samples, count, feedbackBusy)
             }
             State.WAITING -> {
                 val speech = gate.accept(samples, count)
                 preRoll.append(samples, count)
-                preRoll.keepLast(PRE_ROLL_SAMPLES)
+                preRoll.keepLast(preRollSamples)
                 if (speech.count { it } >= ONSET_FRAMES) {
                     state = State.RECORDING
                     val start = preRoll.toArray()
@@ -88,6 +100,12 @@ class CallSession(
 
     /** True if, since the recording started, at least a little voice has been heard. */
     val heardSpeech: Boolean get() = speechFrames > 0
+
+    /** How much voice has been heard since the recording started, in ms. */
+    val speechMs: Int get() = speechFrames * SpeechGate.FRAME_MS
+
+    /** All the audio recorded so far (the same passed to [onAudio]), without cuts. */
+    fun recorded(): ShortArray = recording.toArray()
 
     /** How long it has been silent, in ms, after the last voice frame: tells when the phrase has ended. */
     val trailingSilenceMs: Int get() = silentFrames * SpeechGate.FRAME_MS

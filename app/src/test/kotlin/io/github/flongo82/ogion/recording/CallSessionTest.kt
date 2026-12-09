@@ -118,6 +118,29 @@ class CallSessionTest {
     }
 
     @Test
+    fun `whoever replies as soon as the agent goes quiet does not lose the first word`() {
+        // The agent speaks 1.5 s, then Ogion waits for the echo until 2 s; one replies at 1.6 s.
+        val audio = TestAudio.voice(1500) + TestAudio.noise(100) + TestAudio.voice(1000) + TestAudio.noise(3000)
+        val early = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        val (kept, _) = run(early, audio, busyMs = 2000)
+        // From the first word (1.6 s) to after the last (2.6 s plus the margin).
+        val keptMs = ms((kept as CallSession.Outcome.Recorded).pcm.size)
+        assertTrue("length $keptMs ms", keptMs in 1250..1400)
+        // Without it, the recording started at 2 s: the first word was lost.
+        val late = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000)
+        val lostMs = ms((run(late, audio, busyMs = 2000).first as CallSession.Outcome.Recorded).pcm.size)
+        assertTrue("length $lostMs ms", lostMs <= 1000)
+    }
+
+    @Test
+    fun `knows how much voice it heard and keeps all the recorded audio`() {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate(), TestAudio.voice(500), endSilenceMs = 1000)
+        run(session, TestAudio.noise(300))
+        assertEquals(500.0, session.speechMs.toDouble(), 20.0)
+        assertEquals(SAMPLE_RATE * 800 / 1000, session.recorded().size)
+    }
+
+    @Test
     fun `for a live agent one second of silence is enough`() {
         val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate(), endSilenceMs = 1_000)
         // A "sì": half a second of voice, then silence.

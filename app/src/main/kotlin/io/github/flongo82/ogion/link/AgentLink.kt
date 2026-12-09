@@ -74,7 +74,10 @@ class LinkFailure(val reason: Reason, message: String, cause: Throwable? = null)
  * notices the phrase has ended, or if something goes wrong, [stoppedByAgent] becomes true:
  * from then on Ogion stops recording.
  */
-class AudioStream {
+class AudioStream(
+    /** Called when the agent says the phrase has ended, from its thread: the reply is about to come. */
+    private val onStoppedByAgent: (() -> Unit)? = null,
+) {
     private val chunks = LinkedBlockingQueue<ShortArray>()
     @Volatile private var ended = false
 
@@ -84,6 +87,10 @@ class AudioStream {
 
     /** True if the agent wants no more audio: the phrase has ended, or the conversation broke off. */
     @Volatile var stoppedByAgent = false
+        private set
+
+    /** True if the exchange failed while one was speaking: no reply will come. */
+    @Volatile var failed = false
         private set
 
     /** Adds a chunk of audio. After [close] it ignores it. */
@@ -101,6 +108,15 @@ class AudioStream {
     /** The voice has ended, according to the agent. If Ogion had already closed it, no change. */
     fun stopByAgent() {
         if (closed) return
+        stoppedByAgent = true
+        close()
+        onStoppedByAgent?.invoke()
+    }
+
+    /** Exchange failed: like [stopByAgent], but without announcing a reply that will not come. */
+    fun fail() {
+        if (closed) return
+        failed = true
         stoppedByAgent = true
         close()
     }
