@@ -152,6 +152,8 @@ class AssistLink(
             expectsReply = intent?.continueConversation == true,
             audioUrl = audioUrl,
             heard = heard,
+            expects = intent?.expects,
+            outcome = intent?.outcome,
         )
     }
 

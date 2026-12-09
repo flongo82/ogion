@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
+import io.github.flongo82.ogion.link.Expects
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -33,6 +34,19 @@ class Chime : AutoCloseable {
             Agent.BARTIMAEUS -> listOf(880.0, 1174.7)
         },
     )
+
+    /**
+     * The mic reopened to answer the agent, without saying the name: a single note, the highest of
+     * the call's notes, if it expects a yes or a no; two short notes repeated if it expects any
+     * reply. Different from the call, so that you know the name is not needed.
+     */
+    fun reopened(agent: Agent, expects: Expects?) {
+        val high = when (agent) {
+            Agent.SAZED -> 880.0
+            Agent.BARTIMAEUS -> 1174.7
+        }
+        if (expects == Expects.YES_NO) play(listOf(high)) else play(listOf(high, REST, high), noteMs = 60)
+    }
 
     /** Message recorded: two falling notes. */
     fun recorded() = play(listOf(880.0, 659.3))
@@ -92,6 +106,8 @@ class Chime : AutoCloseable {
     private companion object {
         const val RATE = 24_000
         const val NOTE_MS = 90
+        /** A rest between notes: a sine at zero frequency is silence. */
+        const val REST = 0.0
         const val FADE_MS = 15
         const val VOLUME = 0.25
         const val ECHO_MS = 300L

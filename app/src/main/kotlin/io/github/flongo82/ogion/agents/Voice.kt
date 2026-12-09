@@ -12,6 +12,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice as TtsVoice
 import android.util.Log
 import io.github.flongo82.ogion.link.Links
+import java.io.File
 import java.util.Locale
 
 /**
@@ -51,6 +52,10 @@ class Voice(context: Context) : AutoCloseable {
     @Volatile private var saidAt = 0L
     /** When the silence that wakes the output while waiting for a reply started ([prepare]); 0 if none. */
     private var preparedAt = 0L
+    /** When text-to-speech last worked without speaking ([warmEngine]). */
+    private var warmedAt = 0L
+    /** Where the phrase synthesized to warm up the voice goes: it is of no use, it gets overwritten. */
+    private val warmFile = File(context.cacheDir, "warm-voice.wav")
 
     /** When the last phrase was heard starting (elapsedRealtime): to measure reply times. */
     @Volatile var startedAt = 0L
@@ -104,6 +109,9 @@ class Voice(context: Context) : AutoCloseable {
     val isBusy: Boolean
         get() = speaking || SystemClock.elapsedRealtime() - quietSince < ECHO_MS
 
+    /** True while an agent is speaking, without the echo wait of [isBusy]. */
+    val isSpeaking: Boolean get() = speaking
+
     /**
      * True if a phrase was requested but cannot be heard yet (the output is waking up): the mic
      * hears nothing of the agent yet, and whoever is speaking is speaking alone.
@@ -152,7 +160,7 @@ class Voice(context: Context) : AutoCloseable {
 
     /**
      * Wakes the audio output while waiting for an agent's reply (Home Assistant takes from a few
-     * milliseconds to 2.5 seconds): when the reply arrives, the voice starts right away.
+     * milliseconds to almost 8 seconds): when the reply arrives, the voice starts right away.
      */
     @Synchronized
     fun prepare() {
@@ -162,6 +170,23 @@ class Voice(context: Context) : AutoCloseable {
         if (preparedAt > 0 && now - preparedAt < PREPARE_MS - PREPARE_MARGIN_MS) return
         preparedAt = now
         warmUp(PREPARE_MS.toInt())
+    }
+
+    /**
+     * Warms up Google's voice while waiting for an agent's reply: it makes it work on one word,
+     * into a file, without playing. After an hour without speaking the first phrase took 600 ms
+     * just to be synthesized (on 2026-12-09). If the voice has spoken or worked recently it does
+     * nothing; if the reply arrives while it is still working, the real phrase interrupts it.
+     */
+    @Synchronized
+    fun warmEngine(agent: Agent) {
+        if (!ready || speaking) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - maxOf(saidAt, warmedAt) < WARM_ENGINE_AFTER_MS) return
+        warmedAt = now
+        voices[agent]?.let { tts.voice = it }
+        val result = tts.synthesizeToFile(WARM_ENGINE_TEXT, null, warmFile, "$WARM_ENGINE_ID-$now")
+        Log.i(TAG, "Voice warmed up" + if (result == TextToSpeech.SUCCESS) "" else ": refused ($result)")
     }
 
     /** Silences the agent, even if the phrase has not started yet. */
@@ -247,11 +272,18 @@ class Voice(context: Context) : AutoCloseable {
         const val LEAD_MS = 300L
         /** The real silence played meanwhile: a bit longer, so that the phrase starts before it ends. */
         const val WARM_UP_MS = 500
-        /** How long to keep the output awake while waiting for a reply: more than Home Assistant takes. */
-        const val PREPARE_MS = 4_000L
+        /**
+         * How long to keep the output awake while waiting for a reply: more than Home Assistant
+         * takes. It was 4 s; on 2026-12-09 two replies arrived after 5.3 and 7.6 s.
+         */
+        const val PREPARE_MS = 10_000L
         /** A wake-up already in progress is enough if at least this much of it is left. */
         const val PREPARE_MARGIN_MS = 1_000L
         const val WARM_UP_RATE = 24_000
+        /** After how long Google's voice needs warming up again: if it worked recently, it is ready. */
+        const val WARM_ENGINE_AFTER_MS = 30_000L
+        const val WARM_ENGINE_TEXT = "Sì."
+        const val WARM_ENGINE_ID = "warm"
         /** The language of Ogion and of the agents' replies: Italian, unless configured otherwise. */
         val LOCALE: Locale = Locale.forLanguageTag(Links.REPLY_LANGUAGE)
         /** How long to ignore the mic after the reply ends, because of the room's echo. */

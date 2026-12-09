@@ -50,7 +50,21 @@ data class Reply(
     val audioUrl: String? = null,
     /** What the agent understood of the voice, if it transcribes it itself: for the diary. */
     val heard: String? = null,
+    /** The reply the agent expects, if it says so: decides the end-of-phrase silence and the sound. */
+    val expects: Expects? = null,
+    /** How it went per the agent ("executed", "confirm", "cancelled"…), if it says so: for the diary. */
+    val outcome: String? = null,
 )
+
+/** What reply an agent expects after speaking. */
+enum class Expects {
+    /** A yes or a no: short phrases, the end can be heard sooner. */
+    YES_NO,
+    /** Any reply. */
+    ANSWER,
+    /** Nothing. */
+    NOTHING,
+}
 
 /** An error talking to an agent: [reason] decides the spoken phrase, the message goes to the log. */
 class LinkFailure(val reason: Reason, message: String, cause: Throwable? = null) : Exception(message, cause) {

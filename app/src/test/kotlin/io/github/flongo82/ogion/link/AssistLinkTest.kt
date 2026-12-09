@@ -78,10 +78,13 @@ private class FakeHomeAssistant(
         event(id, "run-start", """{"pipeline":"01jbartimaeus","language":"it","runner_data":{"stt_binary_handler_id":$handler,"timeout":300}}""")
 
     /** From transcription to the end: the agent replies [speech] in conversation [conversation]. */
-    fun answer(id: Int, heard: String?, speech: String, conversation: String, continueConversation: Boolean = false) {
+    fun answer(
+        id: Int, heard: String?, speech: String, conversation: String, continueConversation: Boolean = false,
+        extra: String = "null",
+    ) {
         if (heard != null) event(id, "stt-end", """{"stt_output":{"text":"$heard"}}""")
         event(id, "intent-start", """{"engine":"conversation.bartimaeus","language":"it","intent_input":"$heard"}""")
-        event(id, "intent-end", """{"intent_output":{"response":{"speech":{"plain":{"speech":"$speech","extra_data":null}},
+        event(id, "intent-end", """{"intent_output":{"response":{"speech":{"plain":{"speech":"$speech","extra_data":$extra}},
             "language":"it","response_type":"action_done"},"conversation_id":"$conversation",
             "continue_conversation":$continueConversation},"processed_locally":false}""")
         event(id, "run-end", "null")
@@ -134,7 +137,8 @@ class AssistLinkTest {
         val ha = FakeHomeAssistant(onRun = { id, run ->
             result(id)
             runStart(id, null)
-            answer(id, null, "Sei sicuro?", run.getString("conversation_id"), continueConversation = true)
+            answer(id, null, "Sei sicuro?", run.getString("conversation_id"), continueConversation = true,
+                extra = """{"outcome":"confirm","expects":"yes_no"}""")
         })
         val link = AssistLink(config.copy(pipeline = "01jbartimaeus"), ha)
         val reply = link.send(Input.Text("spegni tutte le luci"), Conversation("01jconv"))
@@ -143,6 +147,8 @@ class AssistLinkTest {
         assertEquals("01jbartimaeus", ha.run.getString("pipeline"))
         assertEquals(Conversation("01jconv"), reply.conversation)
         assertTrue(reply.expectsReply)
+        assertEquals(Expects.YES_NO, reply.expects)
+        assertEquals("confirm", reply.outcome)
     }
 
     @Test

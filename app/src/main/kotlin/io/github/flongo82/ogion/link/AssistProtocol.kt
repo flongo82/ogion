@@ -73,7 +73,13 @@ internal object AssistProtocol {
         /** HA noticed by itself that the phrase has ended. */
         data object SttVadEnd : RunEvent
         data class SttEnd(val text: String) : RunEvent
-        data class IntentEnd(val speech: String?, val conversationId: String?, val continueConversation: Boolean) : RunEvent
+        data class IntentEnd(
+            val speech: String?,
+            val conversationId: String?,
+            val continueConversation: Boolean,
+            val expects: Expects? = null,
+            val outcome: String? = null,
+        ) : RunEvent
         data class TtsEnd(val url: String?) : RunEvent
         data class Error(val code: String, val message: String) : RunEvent
         data object RunEnd : RunEvent
@@ -113,11 +119,21 @@ internal object AssistProtocol {
             "stt-end" -> RunEvent.SttEnd(data.optJSONObject("stt_output")?.text("text").orEmpty())
             "intent-end" -> {
                 val output = data.optJSONObject("intent_output") ?: JSONObject()
-                val speech = output.optJSONObject("response")?.optJSONObject("speech")?.optJSONObject("plain")?.text("speech")
+                val plain = output.optJSONObject("response")?.optJSONObject("speech")?.optJSONObject("plain")
+                val speech = plain?.text("speech")
+                // What Bartimaeus adds: {"outcome": "confirm", "expects": "yes_no"}.
+                val extra = plain?.optJSONObject("extra_data")
                 RunEvent.IntentEnd(
                     speech?.takeIf { it.isNotBlank() },
                     output.text("conversation_id")?.takeIf { it.isNotEmpty() },
                     output.optBoolean("continue_conversation"),
+                    when (extra?.text("expects")) {
+                        "yes_no" -> Expects.YES_NO
+                        "answer" -> Expects.ANSWER
+                        "nothing" -> Expects.NOTHING
+                        else -> null
+                    },
+                    extra?.text("outcome")?.takeIf { it.isNotEmpty() },
                 )
             }
             "tts-end" -> RunEvent.TtsEnd(data.optJSONObject("tts_output")?.text("url")?.takeIf { it.isNotEmpty() })

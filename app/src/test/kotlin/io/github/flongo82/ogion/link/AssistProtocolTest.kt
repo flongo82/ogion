@@ -103,6 +103,24 @@ class AssistProtocolTest {
     }
 
     @Test
+    fun `what Bartimaeus expects and how it went`() {
+        val data = """{"intent_output":{"response":{"speech":{"plain":{"speech":"Chiudo Tapparella soggiorno. Confermi?",
+            "extra_data":{"outcome":"confirm","expects":"yes_no"}}},"language":"it"},
+            "conversation_id":"01jconv","continue_conversation":true}}"""
+        assertEquals(
+            RunEvent.IntentEnd("Chiudo Tapparella soggiorno. Confermi?", "01jconv", true, Expects.YES_NO, "confirm"),
+            event("intent-end", data),
+        )
+        val answer = """{"intent_output":{"response":{"speech":{"plain":{"speech":"Cosa vuoi fare?",
+            "extra_data":{"outcome":"reply","expects":"answer"}}}},"continue_conversation":true}}"""
+        assertEquals(Expects.ANSWER, (event("intent-end", answer) as RunEvent.IntentEnd).expects)
+        // With an error Bartimaeus sends no extra_data; a value Ogion does not know counts as absent.
+        val unknown = """{"intent_output":{"response":{"speech":{"plain":{"speech":"Ok.",
+            "extra_data":{"outcome":"executed","expects":"forse"}}}}}}"""
+        assertEquals(RunEvent.IntentEnd("Ok.", null, false, null, "executed"), event("intent-end", unknown))
+    }
+
+    @Test
     fun `a reply with neither text nor conversation`() {
         val data = """{"intent_output":{"response":{"speech":{"plain":{"speech":null}}},"conversation_id":null}}"""
         assertEquals(RunEvent.IntentEnd(null, null, false), event("intent-end", data))
