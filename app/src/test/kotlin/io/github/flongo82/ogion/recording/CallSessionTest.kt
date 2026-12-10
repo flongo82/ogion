@@ -152,15 +152,14 @@ class CallSessionTest {
         val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
         var outcome: CallSession.Outcome = CallSession.Outcome.Going
         for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
-            // Like the listening loop: while the chime plays (and for 200 ms after) the audio set aside is forgotten.
-            if (i * 100 in 1700 until 2000) session.dropEarly()
-            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 2000)
+            // Like the listening loop: the chunk where the chime is heard is removed up to its end.
+            val chimeEnd = if (i * 100 == 1700) chunk.size else 0
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 2000, chimeEnd = chimeEnd)
             if (outcome != CallSession.Outcome.Going) break
         }
         val pcm = (outcome as CallSession.Outcome.Recorded).pcm
-        // Only the last chunk of the wait remains, after the chime, then the reply: nothing as loud
-        // as the chime.
-        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 850..950)
+        // The 200 ms after the chime, the reply and the end margin remain: nothing as loud as the chime.
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 950..1050)
         assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
     }
 
@@ -174,14 +173,92 @@ class CallSessionTest {
         var outcome: CallSession.Outcome = CallSession.Outcome.Going
         for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
             val chime = i * 100 == 1200
-            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime)
-            if (chime) session.dropEarly()
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime, chimeEnd = if (chime) chunk.size else 0)
             if (outcome != CallSession.Outcome.Going) break
         }
         val pcm = (outcome as CallSession.Outcome.Recorded).pcm
         assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
         // 700 ms of silence from chime to reply: 300 plus the chunk stay in front of the voice.
         assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 1050..1250)
+    }
+
+    @Test
+    fun `the voice spoken right after the chime arrives whole`() {
+        // On 2026-12-10: the chime ends 60 ms into a chunk and the "sì" starts right away. Dropping
+        // the whole chunk (and the next one), Home Assistant received only its end, and
+        // understood "Grazie".
+        val note = TestAudio.voice(60, level = 8000)
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + note + TestAudio.voice(340) + TestAudio.noise(3000)
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        var outcome: CallSession.Outcome = CallSession.Outcome.Going
+        for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
+            val chime = i * 100 == 1200
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime, chimeEnd = if (chime) note.size else 0)
+            if (outcome != CallSession.Outcome.Going) break
+        }
+        val pcm = (outcome as CallSession.Outcome.Recorded).pcm
+        assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
+        // The 340 ms of voice, all of them, and the end margin.
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 600..700)
+    }
+
+    /** A session that waits for a reply holding back faint sounds; counts what the agent receives. */
+    private class Held {
+        val sent = mutableListOf<Short>()
+        val weak = mutableListOf<Pair<Int, Int>>()
+        val session = CallSession(
+            Agent.BARTIMAEUS, CallPath.PAUSE, SpeechGate().apply {
+                TestAudio.chunks(TestAudio.noise(3000)).forEach { accept(it, it.size) }
+            },
+            waitSpeechMs = 10_000, endSilenceMs = 700, earlyStartMs = 400,
+            onAudio = { samples, count -> repeat(count) { sent += samples[it] } },
+            holdWeak = true, onWeak = { ms, peak -> weak += ms to peak },
+        )
+    }
+
+    @Test
+    fun `a faint sound with the mic reopened does not reach the agent, and it keeps waiting`() {
+        // On 2026-12-10: after "Confermi?" a faint sound (140 ms, peak 326) reached Home Assistant
+        // as "Grazie.". Now it is forgotten, and the "sì" that comes after gets through.
+        val held = Held()
+        val audio = TestAudio.voice(1000) + TestAudio.noise(500) + TestAudio.voice(140, level = 300) +
+            TestAudio.noise(1500) + TestAudio.voice(200) + TestAudio.noise(2000)
+        var outcome: CallSession.Outcome = CallSession.Outcome.Going
+        var sentBeforeAnswer = -1
+        for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
+            if (i * 100 == 3100) sentBeforeAnswer = held.sent.size
+            outcome = held.session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000)
+            if (outcome != CallSession.Outcome.Going) break
+        }
+        assertEquals("audio sent before the reply", 0, sentBeforeAnswer)
+        assertEquals(1, held.weak.size)
+        assertTrue("peak ${held.weak[0].second}", held.weak[0].second < CallSession.HOLD_LEVEL)
+        // The reply, short, goes to the agent: it is the agent that decides ("too little voice").
+        assertEquals(CallSession.Outcome.Empty, outcome)
+        assertTrue(held.session.heardSpeech)
+        assertTrue("sent ${ms(held.sent.size)} ms", ms(held.sent.size) in 1000..1500)
+        assertTrue("the reply did not arrive", held.sent.maxOf { kotlin.math.abs(it.toInt()) } > 2000)
+    }
+
+    @Test
+    fun `a loud reply goes to the agent right away, with the audio before it`() {
+        val held = Held()
+        val audio = TestAudio.voice(1000) + TestAudio.noise(500) + TestAudio.voice(160) + TestAudio.noise(1500)
+        val chunks = TestAudio.chunks(audio)
+        // Up to and including the first chunk with voice.
+        for ((i, chunk) in chunks.withIndex().take(16)) held.session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000)
+        assertTrue("sent ${ms(held.sent.size)} ms", ms(held.sent.size) >= 300)
+    }
+
+    @Test
+    fun `a reply said softly but long goes to the agent whole`() {
+        val held = Held()
+        val audio = TestAudio.voice(1000) + TestAudio.noise(500) + TestAudio.voice(400, level = 300) + TestAudio.noise(1500)
+        val (outcome, _) = run(held.session, audio, busyMs = 1000)
+        assertTrue(held.weak.isEmpty())
+        val pcm = (outcome as CallSession.Outcome.Recorded).pcm
+        // The agent received everything, from the start: the held-back chunks too.
+        assertTrue("sent ${ms(held.sent.size)} ms, recorded ${ms(pcm.size)}", held.sent.size >= pcm.size)
     }
 
     @Test

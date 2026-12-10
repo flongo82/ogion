@@ -4,6 +4,7 @@ import io.github.flongo82.ogion.agents.Agent
 import io.github.flongo82.ogion.listening.SAMPLE_RATE
 import io.github.flongo82.ogion.listening.SpeechGate
 import io.github.flongo82.ogion.wakeword.CallPath
+import kotlin.math.sqrt
 
 /**
  * What happens after a call, chunk of audio after chunk of audio, up to the voice note:
@@ -19,7 +20,13 @@ import io.github.flongo82.ogion.wakeword.CallPath
  * counted as busy (the wait for the echo after its voice): whoever starts speaking as soon as
  * the agent falls silent does not lose the first word. If one starts later, 300 ms in front
  * of the voice are enough: a recognizer that receives less silence replies sooner. Ogion's
- * chimes never go to the agent ([dropEarly]).
+ * chimes never go to the agent (see [accept]).
+ *
+ * With [holdWeak], while waiting for speech to start, [onAudio] receives the audio only when
+ * it is clear that it is voice: [HOLD_SPEECH_MS] of voice or a frame at least [HOLD_LEVEL]
+ * loud. Until then it holds it back; if the phrase ends first, it forgets it ([onWeak]) and
+ * keeps waiting. On 2026-12-10 a weak sound with the mic reopened reached Home Assistant,
+ * Canary turned it into "Grazie." and the pending confirmation was dropped.
  *
  * It touches neither microphone nor speaker: it receives the audio and tells how it ended.
  */
@@ -33,6 +40,8 @@ class CallSession(
     private val onAudio: ((ShortArray, Int) -> Unit)? = null,
     private val endSilenceMs: Int = END_SILENCE_MS,
     private val earlyStartMs: Int = 0,
+    private val holdWeak: Boolean = false,
+    private val onWeak: ((speechMs: Int, peak: Int) -> Unit)? = null,
 ) {
     sealed interface Outcome {
         /** Still going. */
@@ -56,6 +65,10 @@ class CallSession(
     private var silentFrames = 0
     private var speechFrames = 0
     private var speechEnd = 0
+    /** True while the recorded audio is held back (see [holdWeak]). */
+    private var held = holdWeak && state != State.RECORDING
+    /** The loudest 20 ms frame of the held-back audio. */
+    private var loudest = 0.0
 
     init {
         if (state == State.RECORDING && initialAudio.isNotEmpty()) {
@@ -67,8 +80,17 @@ class CallSession(
      * Gives the session a chunk of audio. [feedbackBusy] is true while the agent is speaking or
      * Ogion is playing a sound: the microphone hears them, and that audio must be ignored until
      * recording starts.
+     * [chimeEnd] tells how far into the chunk an Ogion chime can be heard: if recording has not
+     * started yet, everything up to there is dropped, together with the audio kept aside, and the
+     * rest is kept. On 2026-12-10 the reopen chime reached Home Assistant in front of each "sì" and
+     * "no"; then, by dropping whole chunks, the start of a "sì" said right after it vanished.
      */
-    fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean): Outcome {
+    fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean, chimeEnd: Int = 0): Outcome {
+        if (chimeEnd > 0 && state != State.RECORDING) {
+            preRoll.clear()
+            if (chimeEnd >= count) return Outcome.Going
+            return accept(samples.copyOfRange(chimeEnd, count), count - chimeEnd, feedbackBusy)
+        }
         when (state) {
             State.REPLYING -> {
                 if (feedbackBusy) {
@@ -108,15 +130,6 @@ class CallSession(
         }
     }
 
-    /**
-     * Forgets the audio kept aside while waiting for speech to start: it is called while an
-     * Ogion chime is playing. On 2026-12-10 the mic reopen chime reached Home Assistant in
-     * front of each "sì" and "no". Once recording has started it does nothing.
-     */
-    fun dropEarly() {
-        if (state != State.RECORDING) preRoll.clear()
-    }
-
     /** True if, since the recording started, at least a little voice has been heard. */
     val heardSpeech: Boolean get() = speechFrames > 0
 
@@ -131,14 +144,13 @@ class CallSession(
 
     /** Closes right away: how it ended with the audio received so far. */
     fun finish(): Outcome {
-        if (state != State.RECORDING || speechFrames * SpeechGate.FRAME_MS < MIN_SPEECH_MS) return Outcome.Empty
+        if (state != State.RECORDING || held || speechFrames * SpeechGate.FRAME_MS < MIN_SPEECH_MS) return Outcome.Empty
         return Outcome.Recorded(recording.toArray(minOf(recording.size, speechEnd + TAIL_SAMPLES)))
     }
 
     private fun record(samples: ShortArray, count: Int, speech: BooleanArray) {
         val start = recording.size
         recording.append(samples, count)
-        onAudio?.invoke(samples, count)
         speech.forEachIndexed { f, isSpeech ->
             if (isSpeech) {
                 speechFrames++
@@ -147,6 +159,15 @@ class CallSession(
             } else {
                 silentFrames++
             }
+            if (held) loudest = maxOf(loudest, level(samples, f * SpeechGate.FRAME_SAMPLES))
+        }
+        when {
+            !held -> onAudio?.invoke(samples, count)
+            speechFrames * SpeechGate.FRAME_MS >= HOLD_SPEECH_MS || loudest >= HOLD_LEVEL -> {
+                held = false
+                val all = recording.toArray()
+                onAudio?.invoke(all, all.size)
+            }
         }
     }
 
@@ -154,9 +175,30 @@ class CallSession(
         val silentMs = silentFrames * SpeechGate.FRAME_MS
         val full = recording.size >= maxMs * SAMPLE_RATE / 1000
         if (silentMs < endSilenceMs && !full) return Outcome.Going
+        if (held) return forgetWeak()
         if (speechFrames * SpeechGate.FRAME_MS < MIN_SPEECH_MS) return Outcome.Empty
         val end = if (full) recording.size else minOf(recording.size, speechEnd + TAIL_SAMPLES)
         return Outcome.Recorded(recording.toArray(end))
+    }
+
+    /** A held-back sound ended without becoming clear voice: it is forgotten and waiting goes on. */
+    private fun forgetWeak(): Outcome {
+        onWeak?.invoke(speechFrames * SpeechGate.FRAME_MS, loudest.toInt())
+        waitedSamples += recording.size
+        recording.clear()
+        preRoll.clear()
+        speechFrames = 0
+        silentFrames = 0
+        speechEnd = 0
+        loudest = 0.0
+        state = State.WAITING
+        return if (waitedSamples >= waitSpeechMs * SAMPLE_RATE / 1000) Outcome.Empty else Outcome.Going
+    }
+
+    private fun level(samples: ShortArray, start: Int): Double {
+        var sum = 0.0
+        for (i in start until minOf(start + SpeechGate.FRAME_SAMPLES, samples.size)) sum += samples[i].toDouble() * samples[i]
+        return sqrt(sum / SpeechGate.FRAME_SAMPLES)
     }
 
     companion object {
@@ -168,6 +210,13 @@ class CallSession(
         const val MAX_MS = 120_000
         /** Less voice than this is not a message. */
         const val MIN_SPEECH_MS = 300
+        /**
+         * When the held-back audio is surely voice (see holdWeak): plenty of voice, or a loud
+         * enough 20 ms frame. On 2026-12-10 the sound that became "Grazie." had 140 ms of voice
+         * and peak 326; the weakest real reply ("no") peak 363 but 280 ms of voice.
+         */
+        const val HOLD_SPEECH_MS = 200
+        const val HOLD_LEVEL = 400.0
         /** Voice frames, in a 100 ms chunk, for speech to count as started. */
         private const val ONSET_FRAMES = 2
         /** Audio kept before the start of speech and after its end. */

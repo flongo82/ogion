@@ -183,8 +183,9 @@ class ListeningService : Service() {
         var bargeFrom = -1L
         /** Mic reopened for a reply: the sound that says so, to play as soon as the agent has finished speaking. */
         var reopenCue: FollowUp? = null
-        /** Whether one of Ogion's chimes was heard in the previous audio chunk. */
-        var chimeBefore = false
+        /** Recognizes Ogion's last sound in the microphone, and which one it was. */
+        val chimeEcho = ChimeEcho()
+        var chimeSeen: Chime.Played? = null
         var lastCall = 0L
         val probe = if (debuggable) Probe(::note, getSystemService(PowerManager::class.java)) else null
         var readEnd = 0L
@@ -196,11 +197,13 @@ class ListeningService : Service() {
             if (count < 0) error("Microphone read failed ($count)")
             ring.write(buffer, count)
             // While an agent replies, or Ogion plays a sound, the microphone hears them too; chimes even late.
-            // The chunk after a chime counts too: its tail, too short to recognize, stayed in front of the "sì".
-            val chimeNow = chime.heardIn(buffer, count)
-            val chimeHeard = chimeNow || chimeBefore
-            chimeBefore = chimeNow
-            val busy = voice?.isBusy == true || chime.isBusy || chimeHeard
+            val played = chime.lastPlayed
+            if (played != null && played !== chimeSeen) {
+                chimeSeen = played
+                chimeEcho.expect(played.notes, played.lengthMs, played.delayMs)
+            }
+            val chimeEnd = chimeEcho.end(buffer, count)
+            val busy = voice?.isBusy == true || chime.isBusy || chimeEnd > 0
             probe?.accept(buffer, count, detector, gate, session != null, session == null && !busy && doze.awake)
 
             val current = session
@@ -226,9 +229,8 @@ class ListeningService : Service() {
                         reopenCue = null
                     }
                 }
-                var outcome = current.accept(buffer, count, busy)
                 // Ogion's chimes do not go to the agent, not even as audio before the phrase.
-                if (chime.isSounding || chimeHeard) current.dropEarly()
+                var outcome = current.accept(buffer, count, busy, chimeEnd)
                 if (live != null && current.heardSpeech) {
                     phraseEnd.set(SystemClock.elapsedRealtime() - current.trailingSilenceMs)
                 }
@@ -560,6 +562,11 @@ class ListeningService : Service() {
         agent, path, gate, initial,
         waitSpeechMs = waitSpeechMs, maxMs = LIVE_MAX_MS, onAudio = live::write,
         endSilenceMs = endSilenceMs, earlyStartMs = LIVE_EARLY_START_MS,
+        // A reply is waited for in silence: a weak sound must not reach the agent.
+        holdWeak = path == CallPath.PAUSE,
+        onWeak = { speechMs, peak ->
+            note("Sound too weak for $agent ignored (voice $speechMs ms, peak $peak): still waiting")
+        },
     )
 
     /** Development build only: saves the audio sent to the agent and says where, for the diary. */
@@ -593,11 +600,12 @@ class ListeningService : Service() {
         return ShortArray(LIVE_LEAD_ZEROS_SAMPLES) + message
     }
 
-    /** The listening sample where the message starts, after the final "s" of the name (see [NameEnd]). */
+    /** The listening sample where the message starts, after the final "s" of the name and its tail (see [NameEnd]). */
     private fun messageStart(detection: Detection, ring: AudioRing, gate: SpeechGate): Long {
         val from = maxOf(ring.oldest, detection.nameEndSample - NameEnd.SEARCH_BEFORE_SAMPLES)
         val audio = ring.since(from)
-        return from + NameEnd.messageStart(audio, (detection.nameEndSample - from).toInt(), gate.floor)
+        val start = from + NameEnd.messageStart(audio, (detection.nameEndSample - from).toInt(), gate.floor)
+        return minOf(start + NameEnd.AFTER_HISS_SAMPLES, ring.position)
     }
 
     /** Has the full model listen again to the audio around the name (see [WakeWords.confirmed]). */
@@ -611,7 +619,6 @@ class ListeningService : Service() {
         return Check(transcript, SystemClock.elapsedRealtime() - started)
     }
 
-    /** For the diary: who closed the audio sent to the agent, if it was not Ogion. */
     /**
      * The "recorded" sound for an agent that listens while you speak: only if after
      * [RECORDED_IF_LATE_MS] the reply has not arrived yet, that is when the agent is working.
@@ -636,6 +643,7 @@ class ListeningService : Service() {
      */
     private fun replyStarted(live: AudioStream?): Boolean = live != null && voice?.isSpeaking == true
 
+    /** For the diary: who closed the audio sent to the agent, if it was not Ogion. */
     private fun endedBy(live: AudioStream): String = when {
         live.failed -> ", exchange failed"
         live.stoppedByAgent -> ", end of the phrase heard by the agent"

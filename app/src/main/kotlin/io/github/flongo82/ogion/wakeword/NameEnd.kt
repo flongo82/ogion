@@ -33,6 +33,14 @@ object NameEnd {
      */
     private const val DOUBLE_HISS_FRAMES = 22
     private const val KEEP_OF_DOUBLE_FRAMES = 10
+    /**
+     * How long after the end of the "s" to start the message: the name's "s" fades out and a
+     * piece of it remains. On 2026-12-10 Canary transcribed it in front of the command
+     * ("Tu spegni", "Se chiudi", "Subassa" for "abbassa"); removing 50-100 ms made it
+     * disappear, at 150 ms the "A" of "abbassa" went too. With 60 ms all 30 commands in the
+     * tests stayed intact.
+     */
+    const val AFTER_HISS_SAMPLES = SAMPLE_RATE * 60 / 1000
     /** How much voice after the name means the message is already being said. */
     const val STILL_SPEAKING_MS = 300
 
