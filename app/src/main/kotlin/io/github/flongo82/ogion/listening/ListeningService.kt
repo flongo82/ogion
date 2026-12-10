@@ -82,6 +82,8 @@ class ListeningService : Service() {
     private val followUp = AtomicReference<FollowUp?>(null)
     /** When the last phrase for an agent ended (elapsedRealtime), to measure reply times. */
     private val phraseEnd = AtomicLong(0)
+    /** When the last reply, or the last error, of an agent arrived (elapsedRealtime). */
+    private val answeredAt = AtomicLong(0)
 
     /** Writes to the Android log and, in the development build, to the diary. */
     private fun note(message: String, debug: Boolean = false) {
@@ -181,6 +183,8 @@ class ListeningService : Service() {
         var bargeFrom = -1L
         /** Mic reopened for a reply: the sound that says so, to play as soon as the agent has finished speaking. */
         var reopenCue: FollowUp? = null
+        /** Whether one of Ogion's chimes was heard in the previous audio chunk. */
+        var chimeBefore = false
         var lastCall = 0L
         val probe = if (debuggable) Probe(::note, getSystemService(PowerManager::class.java)) else null
         var readEnd = 0L
@@ -191,8 +195,12 @@ class ListeningService : Service() {
             readEnd = System.nanoTime()
             if (count < 0) error("Microphone read failed ($count)")
             ring.write(buffer, count)
-            // While an agent replies, or Ogion plays a sound, the microphone hears them too.
-            val busy = voice?.isBusy == true || chime.isBusy
+            // While an agent replies, or Ogion plays a sound, the microphone hears them too; chimes even late.
+            // The chunk after a chime counts too: its tail, too short to recognize, stayed in front of the "sì".
+            val chimeNow = chime.heardIn(buffer, count)
+            val chimeHeard = chimeNow || chimeBefore
+            chimeBefore = chimeNow
+            val busy = voice?.isBusy == true || chime.isBusy || chimeHeard
             probe?.accept(buffer, count, detector, gate, session != null, session == null && !busy && doze.awake)
 
             val current = session
@@ -219,6 +227,8 @@ class ListeningService : Service() {
                     }
                 }
                 var outcome = current.accept(buffer, count, busy)
+                // Ogion's chimes do not go to the agent, not even as audio before the phrase.
+                if (chime.isSounding || chimeHeard) current.dropEarly()
                 if (live != null && current.heardSpeech) {
                     phraseEnd.set(SystemClock.elapsedRealtime() - current.trailingSilenceMs)
                 }
@@ -229,14 +239,19 @@ class ListeningService : Service() {
                     is CallSession.Outcome.Recorded -> {
                         // The reply can arrive within a few milliseconds: first the output wakes up, then the sound.
                         // If the exchange failed, no sound: the error one comes from the exchange.
-                        if (live?.failed != true) {
-                            if (live != null) voice?.prepare()
+                        // If the reply is already heard, none either: the sound would end up over it.
+                        val answered = replyStarted(live)
+                        if (live == null) {
                             Reactions.onRecorded(this, current.agent, voice, chime)
+                        } else if (!live.failed && !answered) {
+                            voice?.prepare()
+                            recordedIfLate(current.agent)
                         }
                         if (live != null) {
                             live.close()
                             note("Voice for ${current.agent}: ${outcome.pcm.size * 1000L / SAMPLE_RATE} ms, " +
-                                "speech ${current.speechMs} ms" + endedBy(live) + sentClip(current))
+                                "speech ${current.speechMs} ms" + endedBy(live) +
+                                (if (answered) ", reply already started: no sound" else "") + sentClip(current))
                         } else {
                             save(current.agent, outcome.pcm, gate)
                         }
@@ -248,11 +263,12 @@ class ListeningService : Service() {
                         }
                         // Little voice, but a "sì" is short: the agent decides, it has already received it.
                         current.heardSpeech -> {
-                            if (!live.failed) voice?.prepare()
+                            val quiet = live.failed || replyStarted(live)
+                            if (!quiet) voice?.prepare()
                             live.close()
                             note("Little voice for ${current.agent} (speech ${current.speechMs} ms): the agent decides" +
                                 endedBy(live) + sentClip(current))
-                            if (!live.failed) Reactions.onRecorded(this, current.agent, voice, chime)
+                            if (!quiet) recordedIfLate(current.agent)
                         }
                         // The agent stopped listening before anyone spoke: its error comes from the exchange.
                         live.stoppedByAgent -> note("${current.agent} stopped listening before anyone spoke")
@@ -356,7 +372,7 @@ class ListeningService : Service() {
                     "from the end of the name, voice after the name $voiceAfterName ms" else "") +
                 (if (call.path != detection.path) ", already speaking: continuous" else "") +
                 if (patient) ", spoken reply on hold" else "")
-            Reactions.onCalled(this, call, voice, chime, patient)
+            Reactions.onCalled(this, call, voice, chime, patient, live = link != null)
             if (call.agent.connected) {
                 val initial = when {
                     call.path != CallPath.CONTINUOUS -> ShortArray(0)
@@ -394,6 +410,7 @@ class ListeningService : Service() {
             try {
                 val reply = link.send(input, conversation)
                 val replyAt = SystemClock.elapsedRealtime()
+                answeredAt.set(replyAt)
                 conversations.update(agent, reply.conversation)
                 val millis = replyAt - started
                 if (debuggable) {
@@ -425,6 +442,7 @@ class ListeningService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                answeredAt.set(SystemClock.elapsedRealtime())
                 val failure = e as? LinkFailure ?: LinkFailure(LinkFailure.Reason.AGENT, e.toString(), e)
                 Log.w(TAG, "Exchange with $agent failed (${failure.reason})", e)
                 diary?.write("Exchange with $agent failed (${failure.reason}): ${failure.message}")
@@ -594,6 +612,30 @@ class ListeningService : Service() {
     }
 
     /** For the diary: who closed the audio sent to the agent, if it was not Ogion. */
+    /**
+     * The "recorded" sound for an agent that listens while you speak: only if after
+     * [RECORDED_IF_LATE_MS] the reply has not arrived yet, that is when the agent is working.
+     * Usually the reply arrives earlier, and the sound would just be one more chime (Francesco's
+     * choice, 2026-12-10).
+     */
+    private fun recordedIfLate(agent: Agent) {
+        val since = SystemClock.elapsedRealtime()
+        scope.launch {
+            delay(RECORDED_IF_LATE_MS)
+            if (answeredAt.get() < since && running) {
+                note("$agent has not replied yet after $RECORDED_IF_LATE_MS ms: recorded sound")
+                Reactions.onRecorded(this@ListeningService, agent, voice, chime)
+            }
+        }
+    }
+
+    /**
+     * True if the agent's reply is already heard when Ogion closes the phrase: it happens when
+     * the agent hears the end before Ogion and replies right away (on 2026-12-10, "È già tutto
+     * com'era prima." started 20 ms after the "recorded" sound).
+     */
+    private fun replyStarted(live: AudioStream?): Boolean = live != null && voice?.isSpeaking == true
+
     private fun endedBy(live: AudioStream): String = when {
         live.failed -> ", exchange failed"
         live.stoppedByAgent -> ", end of the phrase heard by the agent"
@@ -695,6 +737,8 @@ class ListeningService : Service() {
          * did not hear the end, and Ogion waited the whole second.
          */
         private const val YES_NO_END_SILENCE_MS = 700
+        /** After how long, if the agent has not replied yet, to play "recorded". */
+        private const val RECORDED_IF_LATE_MS = 1_000L
         /**
          * How much audio to keep from the last moments in which the agent counts as busy: after its
          * voice Ogion ignores the microphone because of the echo (400 ms), and whoever replied

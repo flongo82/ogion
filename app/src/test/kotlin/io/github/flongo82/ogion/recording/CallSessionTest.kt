@@ -133,6 +133,58 @@ class CallSessionTest {
     }
 
     @Test
+    fun `if one starts later 300 ms before the voice are enough`() {
+        // The agent speaks for 1.5 s; silence until 3 s, then half a second of voice.
+        val audio = TestAudio.voice(1500) + TestAudio.noise(1500) + TestAudio.voice(500) + TestAudio.noise(3000)
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        val (outcome, _) = run(session, audio, busyMs = 1500)
+        // 300 ms before the chunk where voice starts, the voice, 300 ms after (formerly 700 before).
+        val keptMs = ms((outcome as CallSession.Outcome.Recorded).pcm.size)
+        assertTrue("length $keptMs ms", keptMs in 1050..1250)
+    }
+
+    @Test
+    fun `an Ogion chime does not reach the agent`() {
+        // The agent speaks until 1.5 s, at 1.7 s the reopen chime plays, the echo wait ends at 2 s
+        // and the reply comes right away.
+        val audio = TestAudio.voice(1500) + TestAudio.noise(200) + TestAudio.voice(100, level = 8000) +
+            TestAudio.noise(200) + TestAudio.voice(500) + TestAudio.noise(3000)
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        var outcome: CallSession.Outcome = CallSession.Outcome.Going
+        for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
+            // Like the listening loop: while the chime plays (and for 200 ms after) the audio set aside is forgotten.
+            if (i * 100 in 1700 until 2000) session.dropEarly()
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 2000)
+            if (outcome != CallSession.Outcome.Going) break
+        }
+        val pcm = (outcome as CallSession.Outcome.Recorded).pcm
+        // Only the last chunk of the wait remains, after the chime, then the reply: nothing as loud
+        // as the chime.
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 850..950)
+        assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
+    }
+
+    @Test
+    fun `a chime arriving late does not start the recording`() {
+        // With the echo wait over at 1 s, at 1.2 s the mic still hears the chime (recognized as such),
+        // then silence and at 2 s the reply.
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + TestAudio.voice(100, level = 8000) +
+            TestAudio.noise(700) + TestAudio.voice(500) + TestAudio.noise(3000)
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        var outcome: CallSession.Outcome = CallSession.Outcome.Going
+        for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
+            val chime = i * 100 == 1200
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime)
+            if (chime) session.dropEarly()
+            if (outcome != CallSession.Outcome.Going) break
+        }
+        val pcm = (outcome as CallSession.Outcome.Recorded).pcm
+        assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
+        // 700 ms of silence from chime to reply: 300 plus the chunk stay in front of the voice.
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 1050..1250)
+    }
+
+    @Test
     fun `knows how much voice it heard and keeps all the recorded audio`() {
         val session = CallSession(Agent.BARTIMAEUS, CallPath.CONTINUOUS, gate(), TestAudio.voice(500), endSilenceMs = 1000)
         run(session, TestAudio.noise(300))

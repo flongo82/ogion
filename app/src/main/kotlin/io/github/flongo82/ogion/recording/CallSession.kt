@@ -17,7 +17,9 @@ import io.github.flongo82.ogion.wakeword.CallPath
  * [finish] closes earlier.
  * With [earlyStartMs] it also keeps the audio of the last moments when the agent still
  * counted as busy (the wait for the echo after its voice): whoever starts speaking as soon as
- * the agent falls silent does not lose the first word.
+ * the agent falls silent does not lose the first word. If one starts later, 300 ms in front
+ * of the voice are enough: a recognizer that receives less silence replies sooner. Ogion's
+ * chimes never go to the agent ([dropEarly]).
  *
  * It touches neither microphone nor speaker: it receives the audio and tells how it ended.
  */
@@ -62,8 +64,9 @@ class CallSession(
     }
 
     /**
-     * Gives the session a chunk of audio. [feedbackBusy] is true while the agent is speaking:
-     * the microphone hears the reply, which must be ignored.
+     * Gives the session a chunk of audio. [feedbackBusy] is true while the agent is speaking or
+     * Ogion is playing a sound: the microphone hears them, and that audio must be ignored until
+     * recording starts.
      */
     fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean): Outcome {
         when (state) {
@@ -79,9 +82,16 @@ class CallSession(
                 return accept(samples, count, feedbackBusy)
             }
             State.WAITING -> {
+                // A sound of Ogion's that reached the microphone late: it is not voice, and starts nothing.
+                if (feedbackBusy) {
+                    preRoll.append(samples, count)
+                    preRoll.keepLast(preRollSamples + count)
+                    return Outcome.Going
+                }
                 val speech = gate.accept(samples, count)
                 preRoll.append(samples, count)
-                preRoll.keepLast(preRollSamples)
+                // The echo-wait audio only matters if one speaks at once; later, 300 ms before the chunk suffice.
+                preRoll.keepLast((if (waitedSamples < earlySamples) preRollSamples else PRE_ROLL_SAMPLES) + count)
                 if (speech.count { it } >= ONSET_FRAMES) {
                     state = State.RECORDING
                     val start = preRoll.toArray()
@@ -96,6 +106,15 @@ class CallSession(
                 return check()
             }
         }
+    }
+
+    /**
+     * Forgets the audio kept aside while waiting for speech to start: it is called while an
+     * Ogion chime is playing. On 2026-12-10 the mic reopen chime reached Home Assistant in
+     * front of each "sì" and "no". Once recording has started it does nothing.
+     */
+    fun dropEarly() {
+        if (state != State.RECORDING) preRoll.clear()
     }
 
     /** True if, since the recording started, at least a little voice has been heard. */
@@ -167,6 +186,10 @@ class PcmBuffer {
         if (size + count > data.size) data = data.copyOf(maxOf(data.size * 2, size + count))
         samples.copyInto(data, size, 0, count)
         size += count
+    }
+
+    fun clear() {
+        size = 0
     }
 
     /** Keeps only the last [count] samples. */

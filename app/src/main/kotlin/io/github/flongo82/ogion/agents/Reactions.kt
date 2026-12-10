@@ -19,18 +19,25 @@ object Reactions {
     /**
      * Vibrates and answers: with a pause the agent speaks; without a pause a sound is enough,
      * so as not to cover whoever is speaking. Bartimaeus, if it is not connected, always says
-     * aloud that it is not. With [patient] the spoken reply waits a moment before being
-     * heard: some voice was heard after the name, and if the message is already being said
-     * Ogion has time to silence the reply before it covers the message.
+     * aloud that it is not. With [patient] the spoken reply waits a moment before being heard:
+     * some voice was heard after the name, and if the message is already being said Ogion has
+     * time to silence the reply before it covers the message.
+     *
+     * Without a pause, to an agent that listens while you speak ([live]), not even the sound:
+     * it would arrive a second after the name, over the command, and the agent would hear it
+     * together with the voice (on 2026-12-10 "Spegni la luce grande" became
+     * "Penny la dusce grande"). The vibration is enough.
      */
-    fun onCalled(context: Context, detection: Detection, voice: Voice?, chime: Chime, patient: Boolean = false) {
+    fun onCalled(
+        context: Context, detection: Detection, voice: Voice?, chime: Chime,
+        patient: Boolean = false, live: Boolean = false,
+    ) {
         val agent = detection.agent
         OgionState.addCall(detection)
         vibrate(context, agent)
-        if (agent.connected && detection.path == CallPath.CONTINUOUS) {
-            chime.listening(agent)
-        } else {
-            voice?.say(agent, pick(context, replies(agent)), lead = patient)
+        when {
+            agent.connected && detection.path == CallPath.CONTINUOUS -> if (!live) chime.listening(agent)
+            else -> voice?.say(agent, pick(context, replies(agent)), lead = patient)
         }
         if (!agent.connected) {
             Notifications.showAlert(context, context.getString(R.string.alert_bartimaeus_not_connected), null)

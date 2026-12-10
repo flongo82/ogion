@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
 import io.github.flongo82.ogion.link.Expects
+import io.github.flongo82.ogion.listening.ChimeEcho
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -26,6 +27,26 @@ class Chime : AutoCloseable {
 
     /** True while it plays and for a moment after, like [Voice.isBusy]. */
     val isBusy: Boolean get() = SystemClock.elapsedRealtime() < busyUntil
+
+    @Volatile private var soundingUntil = 0L
+
+    /**
+     * True while the mic can still hear the sound itself: from the start to the end, plus the
+     * latency of the audio output and input. What the mic hears meanwhile must not be sent to
+     * any agent.
+     */
+    val isSounding: Boolean get() = SystemClock.elapsedRealtime() < soundingUntil
+
+    /** The notes of the last sound and when it started: to recognize it in the mic. */
+    @Volatile private var lastNotes: List<Double> = emptyList()
+    @Volatile private var lastStart = 0L
+
+    /**
+     * True if Ogion's last sound can be heard in [samples], mic audio. The sound reaches the mic
+     * late, and by a varying amount; that is why [isSounding] is not enough.
+     */
+    fun heardIn(samples: ShortArray, count: Int): Boolean =
+        SystemClock.elapsedRealtime() - lastStart < LISTEN_FOR_MS && ChimeEcho.heard(samples, count, lastNotes)
 
     /** I'm listening: two rising notes, higher for Bartimaeus. */
     fun listening(agent: Agent) = play(
@@ -93,8 +114,11 @@ class Chime : AutoCloseable {
                 play()
             }
         val end = now + pcm.size * 1000L / RATE
+        lastNotes = notes.filter { it != REST }.distinct()
+        lastStart = end - samplesPerNote * notes.size * 1000L / RATE
         tracks.addLast(track to end)
         busyUntil = end + ECHO_MS
+        soundingUntil = end + SOUNDING_TAIL_MS
     }
 
     @Synchronized
@@ -111,5 +135,9 @@ class Chime : AutoCloseable {
         const val FADE_MS = 15
         const val VOLUME = 0.25
         const val ECHO_MS = 300L
+        /** After the end of the sound: the latency of the speaker and the mic, plus one listening chunk. */
+        const val SOUNDING_TAIL_MS = 200L
+        /** How long after a sound starts to look for it in the mic: the longest latency seen, plus the sound. */
+        const val LISTEN_FOR_MS = 800L
     }
 }
