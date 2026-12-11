@@ -21,6 +21,7 @@
          to another phone: allowBackup="false" and, from Android 12, the rules in
          data_extraction_rules. -->
     <application
+        android:name=".OgionApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
