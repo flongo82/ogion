@@ -46,18 +46,14 @@ class Chime : AutoCloseable {
         },
     )
 
-    /**
-     * The mic reopened to answer the agent, without saying the name: a single note, the highest of
-     * the call's notes, if it expects a yes or a no; two short notes repeated if it expects any
-     * reply. Different from the call, so that you know the name is not needed.
-     */
+    /** The mic reopened to answer the agent, without saying the name: the sound from [reopenSound], if any. */
     fun reopened(agent: Agent, expects: Expects?) {
-        val high = when (agent) {
-            Agent.SAZED -> 880.0
-            Agent.BARTIMAEUS -> 1174.7
-        }
-        if (expects == Expects.YES_NO) play(listOf(high)) else play(listOf(high, REST, high), noteMs = 60)
+        val sound = reopenSound(agent, expects) ?: return
+        play(sound.notes, sound.noteMs)
     }
+
+    /** A sound: its notes (0 is a rest) and how long each one lasts. */
+    class Sound(val notes: List<Double>, val noteMs: Int)
 
     /** Message recorded: two falling notes. */
     fun recorded() = play(listOf(880.0, 659.3))
@@ -115,13 +111,29 @@ class Chime : AutoCloseable {
         tracks.clear()
     }
 
-    private companion object {
-        const val RATE = 24_000
-        const val NOTE_MS = 90
+    internal companion object {
+        private const val RATE = 24_000
+        private const val NOTE_MS = 90
         /** A rest between notes: a sine at zero frequency is silence. */
-        const val REST = 0.0
-        const val FADE_MS = 15
-        const val VOLUME = 0.25
-        const val ECHO_MS = 300L
+        private const val REST = 0.0
+        private const val FADE_MS = 15
+        private const val VOLUME = 0.25
+        private const val ECHO_MS = 300L
+
+        /**
+         * The sound of the mic reopening to answer the agent, without saying the name; null if there
+         * is none. For Sazed a single note, the highest of the call's notes, if it expects a yes or a
+         * no; two short notes repeated if it expects any reply: different from the call, so that you
+         * know the name is not needed.
+         *
+         * For Bartimaeus nothing, neither after "Confermi?" nor after the other questions: the
+         * question already says it. On 2026-12-10 and 2026-12-11 the chime reached the mic just as you
+         * started to reply, and the start of the reply was lost or mixed up with it ("Grazie." for
+         * "sì" or for "lascia stare", "nulla" for "annulla"). Francesco's choice, 2026-12-11.
+         */
+        internal fun reopenSound(agent: Agent, expects: Expects?): Sound? = when (agent) {
+            Agent.SAZED -> if (expects == Expects.YES_NO) Sound(listOf(880.0), NOTE_MS) else Sound(listOf(880.0, REST, 880.0), 60)
+            Agent.BARTIMAEUS -> null
+        }
     }
 }
