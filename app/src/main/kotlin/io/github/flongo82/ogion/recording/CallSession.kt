@@ -84,6 +84,8 @@ class CallSession(
      * started yet, everything up to there is dropped, together with the audio kept aside, and the
      * rest is kept. On 2026-12-10 the reopen chime reached Home Assistant in front of each "sì" and
      * "no"; then, by dropping whole chunks, the start of a "sì" said right after it vanished.
+     * [samples] already arrives without the chimes where there is voice over them (see ChimeEcho):
+     * if one starts speaking while they play, the cut ends there.
      */
     fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean, chimeEnd: Int = 0): Outcome {
         if (chimeEnd > 0 && state != State.RECORDING) {
@@ -213,10 +215,12 @@ class CallSession(
         /**
          * When the held-back audio is surely voice (see holdWeak): plenty of voice, or a loud
          * enough 20 ms frame. On 2026-12-10 the sound that became "Grazie." had 140 ms of voice
-         * and peak 326; the weakest real reply ("no") peak 363 but 280 ms of voice.
+         * and peak 326; the weakest real reply ("no") peak 363 but 280 ms of voice. On
+         * 2026-12-11 a dull thud after "Dimmi." (80 ms, peak 480) became "Grazie."; the shortest
+         * real reply, a "Sì." with 120 ms of voice, had peak 1013.
          */
         const val HOLD_SPEECH_MS = 200
-        const val HOLD_LEVEL = 400.0
+        const val HOLD_LEVEL = 700.0
         /** Voice frames, in a 100 ms chunk, for speech to count as started. */
         private const val ONSET_FRAMES = 2
         /** Audio kept before the start of speech and after its end. */

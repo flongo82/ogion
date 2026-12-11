@@ -229,8 +229,10 @@ class ListeningService : Service() {
                         reopenCue = null
                     }
                 }
-                // Ogion's chimes do not go to the agent, not even as audio before the phrase.
-                var outcome = current.accept(buffer, count, busy, chimeEnd)
+                // Ogion's chimes do not go to the agent, not even as audio before the phrase: what
+                // comes up to their end is thrown away, and they are removed from the voice said
+                // over them.
+                var outcome = current.accept(chimeEcho.clean(buffer), count, busy, chimeEnd)
                 if (live != null && current.heardSpeech) {
                     phraseEnd.set(SystemClock.elapsedRealtime() - current.trailingSilenceMs)
                 }

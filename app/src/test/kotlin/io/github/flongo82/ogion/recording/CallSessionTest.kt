@@ -241,6 +241,19 @@ class CallSessionTest {
     }
 
     @Test
+    fun `a dull thud after «Dimmi» does not reach the agent`() {
+        // On 2026-12-11: after "Dimmi.", in the silence, a dull thud (80 ms, peak 480) passed the
+        // threshold of the time (400) and became "Grazie.".
+        val held = Held()
+        val audio = TestAudio.voice(1000) + TestAudio.noise(600) + TestAudio.voice(80, level = 480) + TestAudio.noise(10_000)
+        val (outcome, _) = run(held.session, audio, busyMs = 1000)
+        assertEquals(CallSession.Outcome.Empty, outcome)
+        assertEquals(0, held.sent.size)
+        assertEquals(1, held.weak.size)
+        assertTrue(!held.session.heardSpeech)
+    }
+
+    @Test
     fun `a loud reply goes to the agent right away, with the audio before it`() {
         val held = Held()
         val audio = TestAudio.voice(1000) + TestAudio.noise(500) + TestAudio.voice(160) + TestAudio.noise(1500)
