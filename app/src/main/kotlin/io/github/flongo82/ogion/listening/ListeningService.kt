@@ -569,6 +569,8 @@ class ListeningService : Service() {
         onWeak = { speechMs, peak ->
             note("Sound too weak for $agent ignored (voice $speechMs ms, peak $peak): still waiting")
         },
+        // A reply that started over the end of the chime does not lose its soft onset.
+        leadBeforeChime = true,
     )
 
     /** Development build only: saves the audio sent to the agent and says where, for the diary. */
@@ -604,7 +606,7 @@ class ListeningService : Service() {
 
     /** The listening sample where the message starts, after the final "s" of the name and its tail (see [NameEnd]). */
     private fun messageStart(detection: Detection, ring: AudioRing, gate: SpeechGate): Long {
-        val from = maxOf(ring.oldest, detection.nameEndSample - NameEnd.SEARCH_BEFORE_SAMPLES)
+        val from = maxOf(ring.oldest, detection.nameEndSample - NameEnd.EARLY_SEARCH_BEFORE_SAMPLES)
         val audio = ring.since(from)
         val start = from + NameEnd.messageStart(audio, (detection.nameEndSample - from).toInt(), gate.floor)
         return minOf(start + NameEnd.AFTER_HISS_SAMPLES, ring.position)

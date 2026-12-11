@@ -28,6 +28,9 @@ import kotlin.math.sqrt
  * keeps waiting. On 2026-12-10 a weak sound with the mic reopened reached Home Assistant,
  * Canary turned it into "Grazie." and the pending confirmation was dropped.
  *
+ * With [leadBeforeChime], if after a chime cut the voice is already loud, the last 50 ms
+ * dropped also come back in front of the voice (see [accept]).
+ *
  * It touches neither microphone nor speaker: it receives the audio and tells how it ended.
  */
 class CallSession(
@@ -42,6 +45,7 @@ class CallSession(
     private val earlyStartMs: Int = 0,
     private val holdWeak: Boolean = false,
     private val onWeak: ((speechMs: Int, peak: Int) -> Unit)? = null,
+    private val leadBeforeChime: Boolean = false,
 ) {
     sealed interface Outcome {
         /** Still going. */
@@ -69,6 +73,11 @@ class CallSession(
     private var held = holdWeak && state != State.RECORDING
     /** The loudest 20 ms frame of the held-back audio. */
     private var loudest = 0.0
+    /** The last [LEAD_SAMPLES] dropped for a chime: back in front of the voice if it starts loud after the cut. */
+    private val beforeCut = PcmBuffer()
+    /** The audio after the chime cut, until there is enough to tell whether it starts loud. */
+    private val afterCut = PcmBuffer()
+    private var cutPending = false
 
     init {
         if (state == State.RECORDING && initialAudio.isNotEmpty()) {
@@ -86,13 +95,43 @@ class CallSession(
      * "no"; then, by dropping whole chunks, the start of a "sì" said right after it vanished.
      * [samples] already arrives without the chimes where there is voice over them (see ChimeEcho):
      * if one starts speaking while they play, the cut ends there.
+     *
+     * With [leadBeforeChime], if the voice is already loud after the cut ([LOUD_START_LEVEL]), the
+     * last [LEAD_SAMPLES] dropped also come back in front, they too without the chime: on
+     * 2026-12-11 the "s" of a "sì" said softly over the end of the chime stayed before the cut and
+     * Home Assistant understood "Grazie.".
      */
     fun accept(samples: ShortArray, count: Int, feedbackBusy: Boolean, chimeEnd: Int = 0): Outcome {
-        if (chimeEnd > 0 && state != State.RECORDING) {
-            preRoll.clear()
-            if (chimeEnd >= count) return Outcome.Going
-            return accept(samples.copyOfRange(chimeEnd, count), count - chimeEnd, feedbackBusy)
+        if (state != State.RECORDING) {
+            if (chimeEnd > 0) {
+                preRoll.clear()
+                if (leadBeforeChime) {
+                    // What was waiting after an earlier cut comes before this one: it is dropped too.
+                    val waiting = afterCut.toArray()
+                    afterCut.clear()
+                    beforeCut.append(waiting, waiting.size)
+                    beforeCut.append(samples, minOf(chimeEnd, count))
+                    beforeCut.keepLast(LEAD_SAMPLES)
+                    cutPending = true
+                }
+                if (chimeEnd >= count) return Outcome.Going
+                return accept(samples.copyOfRange(chimeEnd, count), count - chimeEnd, feedbackBusy)
+            }
+            if (cutPending) {
+                afterCut.append(samples, count)
+                if (afterCut.size < SpeechGate.FRAME_SAMPLES) return Outcome.Going
+                cutPending = false
+                val after = afterCut.toArray()
+                afterCut.clear()
+                val audio = if (level(after, 0) >= LOUD_START_LEVEL) beforeCut.toArray() + after else after
+                beforeCut.clear()
+                return take(audio, audio.size, feedbackBusy)
+            }
         }
+        return take(samples, count, feedbackBusy)
+    }
+
+    private fun take(samples: ShortArray, count: Int, feedbackBusy: Boolean): Outcome {
         when (state) {
             State.REPLYING -> {
                 if (feedbackBusy) {
@@ -103,7 +142,7 @@ class CallSession(
                     return Outcome.Going
                 }
                 state = State.WAITING
-                return accept(samples, count, feedbackBusy)
+                return take(samples, count, feedbackBusy)
             }
             State.WAITING -> {
                 // A sound of Ogion's that reached the microphone late: it is not voice, and starts nothing.
@@ -221,6 +260,14 @@ class CallSession(
          */
         const val HOLD_SPEECH_MS = 200
         const val HOLD_LEVEL = 700.0
+        /**
+         * How loud the first 20 ms frame after a chime cut must be for the voice to have already
+         * started over the chime. After the chime its tail lingers in the room, around 100; on
+         * 2026-12-11 the "sì" that had lost its "s" started at 650.
+         */
+        const val LOUD_START_LEVEL = 400.0
+        /** How much audio dropped for a chime comes back in front of a voice that starts loud. */
+        const val LEAD_SAMPLES = SAMPLE_RATE * 50 / 1000
         /** Voice frames, in a 100 ms chunk, for speech to count as started. */
         private const val ONSET_FRAMES = 2
         /** Audio kept before the start of speech and after its end. */

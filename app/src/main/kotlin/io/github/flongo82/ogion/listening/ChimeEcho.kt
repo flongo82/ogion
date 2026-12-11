@@ -28,8 +28,8 @@ import kotlin.math.sqrt
  * Voice said over the end of the note is not thrown away: on 2026-12-11 "lascia stare" (leave it)
  * and "annulla" (cancel), started while the note was still playing, arrived without their start
  * ("Grazie.", "nulla"). Where the note can play, only the note is removed, in [HOP] blocks: for
- * each note a sine and a cosine with a volume that can rise or fall within the block ([NoteFit]).
- * What is left is the residual; if it is loud for two blocks in a row, it is voice
+ * each note a sine and a cosine with a volume that can rise, fall or curve within the block
+ * ([NoteFit]). What is left is the residual; if it is loud for two blocks in a row, it is voice
  * ([VOICE_MIN_RMS], [VOICE_SHARE]): the cut ends there and, for this sound, no others are made. On
  * the notes recorded from the phone on 2026-12-10 the residual was around 2-5% of the volume,
  * except in the onset of the note, where the volume rises suddenly: there voice is not looked for
@@ -174,11 +174,14 @@ class ChimeEcho {
 
     /**
      * The notes in a block of audio: for each frequency a sine and a cosine, with a volume that
-     * rises or falls linearly (the onset and end of the note, the tail in the room). Least squares
-     * tell how much of it there is; the residual is what is not note.
+     * rises, falls or curves (the onset and end of the note, the tail in the room). Least squares
+     * tell how much of it there is; the residual is what is not note. The curve is for the end of
+     * the note, which falls suddenly inside a block: with a linear-only volume, on the notes
+     * recorded on 2026-12-10 twice as much remained there (up to 400), and those 50 ms come back in
+     * front of voice that starts loud.
      */
     private class NoteFit(private val frequencies: List<Double>) {
-        private val size = frequencies.size * 4
+        private val size = frequencies.size * TERMS
         private val equations = Array(size) { DoubleArray(size + 1) }
         private val basis = Array(size) { DoubleArray(HOP) }
         private val amounts = DoubleArray(size)
@@ -195,10 +198,12 @@ class ChimeEcho {
                     val s = sin(step * j)
                     val c = cos(step * j)
                     val u = (j - center) / length
-                    basis[4 * n][j] = s
-                    basis[4 * n + 1][j] = c
-                    basis[4 * n + 2][j] = u * s
-                    basis[4 * n + 3][j] = u * c
+                    basis[TERMS * n][j] = s
+                    basis[TERMS * n + 1][j] = c
+                    basis[TERMS * n + 2][j] = u * s
+                    basis[TERMS * n + 3][j] = u * c
+                    basis[TERMS * n + 4][j] = u * u * s
+                    basis[TERMS * n + 5][j] = u * u * c
                 }
             }
             for (a in 0 until size) {
@@ -247,6 +252,11 @@ class ChimeEcho {
             }
             return true
         }
+
+        private companion object {
+            /** For each frequency: sine and cosine, times 1, times the position in the block and its square. */
+            const val TERMS = 6
+        }
     }
 
     companion object {
@@ -279,8 +289,9 @@ class ChimeEcho {
 
         /**
          * With the note removed, how much volume must remain in a [HOP] block for it to be voice.
-         * On the notes recorded on 2026-12-10 the residual reached 340 where the note is steady and
-         * 450 in the last block of its end, followed by silence; voice over a note is from 500 up.
+         * On the notes recorded on 2026-12-10 the residual reaches 260 both where the note is
+         * steady and at its end (with a linear-only volume, 450 at the end); voice over a note is
+         * from 500 up.
          */
         const val VOICE_MIN_RMS = 400.0
 

@@ -1,6 +1,9 @@
 package io.github.flongo82.ogion.listening
 
 import io.github.flongo82.ogion.listening.TestAudio.plus
+import io.github.flongo82.ogion.agents.Agent
+import io.github.flongo82.ogion.recording.CallSession
+import io.github.flongo82.ogion.wakeword.CallPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -99,12 +102,16 @@ class ChimeEchoTest {
         }
     }
 
-    /** What reaches the session: chime removed, from after the last cut (all before it is dropped). */
-    private class Kept(val cut: Int, val audio: ShortArray)
+    /**
+     * What reaches the session: chime removed, from after the last cut (all before it is dropped).
+     * In [all] all the audio without the chime, also before the cut.
+     */
+    private class Kept(val cut: Int, val audio: ShortArray, val all: ShortArray)
 
     private fun kept(echo: ChimeEcho, audio: ShortArray): Kept {
         var cut = 0
         val out = ArrayList<Short>()
+        val all = ArrayList<Short>()
         for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
             val end = echo.end(chunk, chunk.size)
             val clean = echo.clean(chunk)
@@ -113,8 +120,27 @@ class ChimeEchoTest {
                 out.clear()
             }
             for (j in end until chunk.size) out += clean[j]
+            for (j in chunk.indices) all += clean[j]
         }
-        return Kept(cut, out.toShortArray())
+        return Kept(cut, out.toShortArray(), all.toShortArray())
+    }
+
+    /**
+     * What the session sends to the agent when someone replies after the chime: ChimeEcho and
+     * CallSession as in the listening loop, with the echo wait up to 200 ms after the chunk of the
+     * cut [kept].
+     */
+    private fun sent(audio: ShortArray, kept: Kept): ShortArray {
+        val gate = SpeechGate().apply { TestAudio.chunks(TestAudio.noise(3000)).forEach { accept(it, it.size) } }
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate, endSilenceMs = 1000, earlyStartMs = 400, leadBeforeChime = true)
+        val echo = echo()
+        val busyUntil = kept.cut / CHUNK_SAMPLES + 2
+        for ((i, chunk) in TestAudio.chunks(audio + TestAudio.noise(2000)).withIndex()) {
+            val end = echo.end(chunk, chunk.size)
+            val outcome = session.accept(echo.clean(chunk), chunk.size, feedbackBusy = i <= busyUntil, chimeEnd = end)
+            if (outcome is CallSession.Outcome.Recorded) return outcome.pcm
+        }
+        error("the session recorded nothing")
     }
 
     private fun rms(audio: ShortArray, from: Int, length: Int): Double {
@@ -191,6 +217,7 @@ class ChimeEchoTest {
         val clips = mapOf("4c-no" to (460 to 1030), "5b-si" to (110 to 645), "m-134924" to (190 to 435),
             "m-135001" to (230 to 250), "m-135049" to (145 to 485))
         val voice = TestAudio.readWav(File(dir, "voice-lascia-stare.wav")).copyOfRange(samples(740), samples(1740))
+        val leads = ArrayList<Int>()
         for ((name, times) in clips) {
             val (noteEnd, voiceAt) = times
             val clip = TestAudio.readWav(File(dir, "$name.wav"))
@@ -205,6 +232,10 @@ class ChimeEchoTest {
                     val before = loudest(kept.audio, ms = minOf(voiceAt - cutMs, ChimeEcho.TAIL_MS))
                     assertTrue("$name shifted by $offset: $before remains before the voice", before < 300)
                 }
+                // The 50 ms before the cut go back in front of a voice starting loud (CallSession):
+                // with the chime removed, little of it must remain there.
+                val lead = loudest(kept.all.copyOfRange(kept.cut - samples(50), kept.cut), ms = 50)
+                assertTrue("$name shifted by $offset: $lead remains in the 50 ms before the cut", lead < 300)
                 // And with another test's voice spoken over the end of the chime, 30 ms before it ends.
                 val mixed = audio.copyOf()
                 val from = offset + samples(noteEnd - 30)
@@ -213,7 +244,21 @@ class ChimeEchoTest {
                 val late = (withVoice.cut - from) * 1000 / SAMPLE_RATE
                 // On real chimes the cut comes on average 10-15 ms after the voice starts, at most 30.
                 assertTrue("$name shifted by $offset, voice over it: cut $late ms after the voice", late <= 35)
+                // What the session puts back in front of the voice, which here starts loud. Removing the
+                // chime is linear: how much of it remains there shows on the chime alone, in the
+                // same samples.
+                val sent = sent(mixed, withVoice)
+                val leadLength = (0..CallSession.LEAD_SAMPLES).first { o ->
+                    (0 until 200).all { sent[o + it] == withVoice.all[withVoice.cut + it] }
+                }
+                if (leadLength > samples(20)) {
+                    val leadNote = loudest(kept.all.copyOfRange(withVoice.cut - leadLength, withVoice.cut), ms = 50)
+                    assertTrue("$name shifted by $offset, voice over it: in front of the voice the chime leaves $leadNote", leadNote < 300)
+                }
+                leads += leadLength
             }
         }
+        assertTrue("50 ms in front of the voice only ${leads.count { it == CallSession.LEAD_SAMPLES }} times out of ${leads.size}",
+            leads.count { it == CallSession.LEAD_SAMPLES } >= leads.size * 3 / 4)
     }
 }

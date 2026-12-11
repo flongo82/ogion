@@ -1,13 +1,16 @@
 package io.github.flongo82.ogion.wakeword
 
 import io.github.flongo82.ogion.listening.SAMPLE_RATE
+import io.github.flongo82.ogion.listening.TestAudio
 import io.github.flongo82.ogion.listening.TestAudio.noise
 import io.github.flongo82.ogion.listening.TestAudio.plus
 import io.github.flongo82.ogion.listening.TestAudio.voice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 
 class NameEndTest {
     /** The vowels are a note ([voice]), the "s" a loud hiss, the silence a faint hiss. */
@@ -50,6 +53,57 @@ class NameEndTest {
     fun `two s joined together, as in Bartimeus spegni, leave the second`() {
         val audio = voice(500) + hiss(300) + voice(300)
         assertNear(700, NameEnd.messageStart(audio, sample(500), floor))
+    }
+
+    @Test
+    fun `if Vosk ends the name after the s of spegni it goes back to the s of the name`() {
+        // On 2026-12-11: "bartime" | "s" of the name | short vowel | "s" of "spegni" | "p" | "-egni",
+        // and Vosk ends the name after the second "s", at 880 ms: the first starts before the usual
+        // search.
+        val audio = voice(500) + hiss(140) + voice(90) + hiss(150) + silence(50) + voice(400)
+        assertNear(640, NameEnd.messageStart(audio, sample(880), floor))
+    }
+
+    @Test
+    fun `looking back a short hiss does not count`() {
+        // A 40 ms burst (like the "t" of the name) before the usual search moves nothing.
+        val audio = voice(500) + hiss(40) + voice(200) + hiss(150) + voice(400)
+        assertNear(890, NameEnd.messageStart(audio, sample(890), floor))
+    }
+
+    @Test
+    fun `looking back a distant s does not count`() {
+        // 200 ms of voice between the two "s": the first is not the name tail joined to the next word.
+        val audio = voice(500) + hiss(140) + voice(200) + hiss(150) + voice(400)
+        assertNear(990, NameEnd.messageStart(audio, sample(990), floor))
+    }
+
+    @Test
+    fun `on the real calls looking back only changes the one of 2026-12-11 at 09h04`() {
+        // The calls of 2026-12-10 and 2026-12-11 saved from the phone, outside git: each starts 4 s
+        // before the end of the name according to Vosk.
+        val dir = File("../tools/bench-sources/names-2026-12-10-11")
+        assumeTrue(dir.isDirectory)
+        val voskEnd = SAMPLE_RATE * 4
+        var checked = 0
+        for (file in dir.listFiles()!!.filter { it.name.endsWith(".wav") }.sortedBy { it.name }) {
+            val audio = TestAudio.readWav(file)
+            if (audio.size < voskEnd + NameEnd.SEARCH_AFTER_SAMPLES) continue
+            // The search used to start 250 ms before Vosk's end: with the audio from there, redo the old one.
+            val oldFrom = voskEnd - NameEnd.SEARCH_BEFORE_SAMPLES
+            val old = oldFrom + NameEnd.messageStart(audio.copyOfRange(oldFrom, audio.size), voskEnd - oldFrom, 0.0)
+            val from = voskEnd - NameEnd.EARLY_SEARCH_BEFORE_SAMPLES
+            val new = from + NameEnd.messageStart(audio.copyOfRange(from, audio.size), voskEnd - from, 0.0)
+            if (file.name.startsWith("20261211-090431")) {
+                // "Bartimeus-e spegni la lampada del comodino": the name's "s" ends at 3760 ms, not at 4000.
+                assertEquals(sample(4000), old)
+                assertEquals(sample(3760), new)
+            } else {
+                assertEquals(file.name, old, new)
+            }
+            checked++
+        }
+        assertTrue("calls checked: $checked", checked >= 70)
     }
 
     @Test

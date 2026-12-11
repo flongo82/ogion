@@ -186,20 +186,70 @@ class CallSessionTest {
     fun `the voice spoken right after the chime arrives whole`() {
         // On 2026-12-10: the chime ends 60 ms into a chunk and the "sì" starts right away. Dropping
         // the whole chunk (and the next one), Home Assistant received only its end, and
-        // understood "Grazie".
-        val note = TestAudio.voice(60, level = 8000)
+        // understood "Grazie". The session receives the audio already without the chime (see
+        // ChimeEcho): the room background in its place.
+        val note = TestAudio.noise(60)
         val audio = TestAudio.voice(1000) + TestAudio.noise(200) + note + TestAudio.voice(340) + TestAudio.noise(3000)
-        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400)
+        val pcm = afterChime(audio, cutMs = 1260)
+        // The 340 ms of voice, all of them, led by the 50 ms before the cut, and the end margin.
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 650..750)
+    }
+
+    /** Like the listening loop: the agent speaks until 1 s, then a chime dropped up to [cutMs]; the echo wait ends with the chime's chunk. */
+    private fun afterChime(audio: ShortArray, cutMs: Int, lead: Boolean = true): ShortArray {
+        val session = CallSession(Agent.BARTIMAEUS, CallPath.PAUSE, gate(), endSilenceMs = 1000, earlyStartMs = 400, leadBeforeChime = lead)
         var outcome: CallSession.Outcome = CallSession.Outcome.Going
         for ((i, chunk) in TestAudio.chunks(audio).withIndex()) {
-            val chime = i * 100 == 1200
-            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime, chimeEnd = if (chime) note.size else 0)
+            val chime = i * 100 == cutMs / 100 * 100
+            val chimeEnd = if (chime) SAMPLE_RATE * (cutMs % 100) / 1000 else 0
+            outcome = session.accept(chunk, chunk.size, feedbackBusy = i * 100 < 1000 || chime, chimeEnd = chimeEnd)
             if (outcome != CallSession.Outcome.Going) break
         }
-        val pcm = (outcome as CallSession.Outcome.Recorded).pcm
-        assertTrue("the chime reached the agent", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 8000)
-        // The 340 ms of voice, all of them, and the end margin.
-        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 600..700)
+        return (outcome as CallSession.Outcome.Recorded).pcm
+    }
+
+    private fun rms(audio: ShortArray, from: Int, length: Int): Double =
+        kotlin.math.sqrt((from until from + length).sumOf { audio[it].toDouble() * audio[it] } / length)
+
+    @Test
+    fun `the s said softly over the end of the chime comes back in front of the sì`() {
+        // On 2026-12-11: the "s" of the "sì" (soft, around 250) fell before the chime cut, the rest
+        // started loud and Home Assistant understood "Grazie.". Before the "s", what is left of the chime.
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + TestAudio.noise(40, level = 100) +
+            TestAudio.noise(50, level = 250) + TestAudio.voice(300, level = 1500) + TestAudio.noise(3000)
+        val pcm = afterChime(audio, cutMs = 1290)
+        val lead = rms(pcm, 0, SAMPLE_RATE * 50 / 1000)
+        assertTrue("in front of the voice volume $lead, the «s» was 250", lead in 200.0..300.0)
+        assertTrue("length ${ms(pcm.size)} ms", ms(pcm.size) in 640..700)
+    }
+
+    @Test
+    fun `without leadBeforeChime, as for Sazed, what comes before the chime cut stays out`() {
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + TestAudio.noise(40, level = 100) +
+            TestAudio.noise(50, level = 250) + TestAudio.voice(300, level = 1500) + TestAudio.noise(3000)
+        val pcm = afterChime(audio, cutMs = 1290, lead = false)
+        val start = rms(pcm, 0, SAMPLE_RATE * 50 / 1000)
+        assertTrue("in front of the voice volume $start: the «s» came back", start > 900)
+    }
+
+    @Test
+    fun `after the chime, if one starts softly, what was there before the cut stays out`() {
+        // Before the cut something loud (here 3000); after the cut 40 ms of silence, then the voice.
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + TestAudio.voice(80, level = 3000) +
+            TestAudio.noise(40) + TestAudio.voice(300, level = 1500) + TestAudio.noise(3000)
+        val pcm = afterChime(audio, cutMs = 1280)
+        // The voice peaks at 2100, what came before the cut at 4200.
+        assertTrue("what came before the cut arrived", pcm.maxOf { kotlin.math.abs(it.toInt()) } < 3000)
+    }
+
+    @Test
+    fun `the chime cut at the end of the chunk waits for the next chunk to decide`() {
+        // The cut falls 95 ms into the chunk: 5 ms are not enough to tell if the voice starts loud.
+        val audio = TestAudio.voice(1000) + TestAudio.noise(200) + TestAudio.noise(45, level = 100) +
+            TestAudio.noise(50, level = 250) + TestAudio.voice(300, level = 1500) + TestAudio.noise(3000)
+        val pcm = afterChime(audio, cutMs = 1295)
+        val lead = rms(pcm, 0, SAMPLE_RATE * 50 / 1000)
+        assertTrue("in front of the voice volume $lead, the «s» was 250", lead in 200.0..300.0)
     }
 
     /** A session that waits for a reply holding back faint sounds; counts what the agent receives. */
